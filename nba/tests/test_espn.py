@@ -84,3 +84,18 @@ def test_provider_asks_the_right_urls():
     assert asked[1].endswith("/summary?event=401810119")
     assert raw.kind == "scoreboard" and raw.body == SCOREBOARD and raw.source_key == "2025-11-20"
     assert raw2.kind == "summary" and box.game.home.abbreviation == "ORL"
+
+
+def test_a_player_listed_without_an_id_who_did_not_play_is_left_out_and_named():
+    box = parse_summary((FIXTURES / "espn_summary_401810126.json").read_text())
+    assert box.unlisted == ["Olbrich"]
+    assert box.players and all(p.player_source_id for p in box.players)
+
+
+def test_a_player_with_stats_but_no_id_is_a_parse_error():
+    import json
+    data = json.loads(SUMMARY)
+    line = next(a for a in data["boxscore"]["players"][0]["statistics"][0]["athletes"] if a.get("stats"))
+    del line["athlete"]["id"]
+    with pytest.raises(ParseError):
+        parse_summary(json.dumps(data))

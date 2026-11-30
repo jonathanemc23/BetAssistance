@@ -1,7 +1,7 @@
 # Stage 1 report: historical load, daily update, validation
 
-Date: 2026-11-25. Status: built and tested; the load into Supabase runs
-after the merge (Actions → NBA data → Run workflow, mode backfill).
+Date: 2026-11-25. Status: done. Data from 2022-23 to 29 Nov 2026 is in Supabase;
+the daily update keeps it current.
 
 ## What was built
 
@@ -44,7 +44,7 @@ after the merge (Actions → NBA data → Run workflow, mode backfill).
 
 ## Tests
 
-38 engine tests pass, 9 of them against Postgres with the server's
+41 engine tests pass, 10 of them against Postgres with the server's
 migrations (`tests/test_ingest.py`): ids, idempotency, a forced reload
 giving the same rows, a broken box score, availability times, DNPs stored
 as missing rather than zero, raw payloads round-trip, team changes, run
@@ -67,16 +67,40 @@ records and resume, the report. The server's 18 tests pass with V5 (H2).
 The 95 flagged rows are 0.27% of the rows and are left out of model
 training. No critical errors.
 
-## Not yet done
+## The load into Supabase
 
-- The load into Supabase: started 2026-11-29 23:30 UTC (NBA data →
-  backfill). It runs slower than the local trial: each of the 5 or so small
-  queries per player row waits 20-30 ms for the database in another data
-  centre. `store.save_box` now sends a game's rows in batches (a handful of
-  round trips per game instead of about 130), for the next loads. Its
-  report goes here when it finishes.
-- Player matching for a second provider (name + team + birth date) waits
-  until there is a second provider.
+Run by hand from GitHub Actions (NBA data → backfill), 2022-23 to
+2026-11-29. The first run took about 4 hours, slowed by the round trips
+to a database in another data centre, and stopped at 2026-04-30 on a
+game ESPN has no summary for. With rows sent in batches (PR #58) and
+that case logged instead of fatal (PR #59), the rest (123 days, 337 box
+scores) took 8 minutes.
+
+Season | Regular | Play-in | Playoffs | Final w/o box | Player rows | DNP | Flagged | Players | Team games
+--- | --- | --- | --- | --- | --- | --- | --- | --- | ---
+2022-23 | 1230 | 6 | 84 | 0 | 34,033 | 6,290 | 11 | 549 | 82-82
+2023-24 | 1231 | 6 | 82 | 0 | 35,004 | 6,638 | 140 | 589 | 82-83
+2024-25 | 1231 | 6 | 84 | 0 | 35,198 | 6,850 | 95 | 580 | 82-83
+2025-26 | 1231 | 6 | 85 | 38 | 33,829 | 5,890 | 27 | 590 | 82-83
+2026-27 (to 29 Nov) | 296 | 0 | 0 | 0 | 7,822 | 1,239 | 5 | 503 | 18-21
+
+Storage: 116 MB of the 500 MB. Flags: 248 rows played without minutes,
+30 with stats and 0 minutes (0.2% of the rows, left out of training).
+
+The 38 final games without a box score, all in 2025-26:
+
+- 33 failed to parse: ESPN lists some two-way players who sat out
+  without a profile (no `id`). Such a player is now left out and named in
+  the import log (`info`); a player with stats and no id is still an
+  error. These games are loaded again with `backfill --from 2025-10-01
+  --to 2026-04-28` (new workflow inputs `from` and `to`); stored games
+  are skipped.
+- 5 playoff games (from 2026-04-30, e.g. 401869402) where ESPN's summary
+  answers 404. They stay as gaps, logged; they are under 0.1% of the
+  games and only matter for those players' rolling windows.
+
+Player matching for a second provider (name + team + birth date) waits
+until there is a second provider.
 
 ## Next: stage 2
 

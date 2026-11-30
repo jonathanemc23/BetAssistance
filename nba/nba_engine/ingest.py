@@ -91,6 +91,8 @@ def ingest_day(provider: Provider, conn, day: date, run_id: str, force: bool = F
                 issue("error", g.source_id, "box score not found at the provider (HTTP 404)")
                 continue
             store.save_raw(conn, braw)
+            for name in box.unlisted:
+                issue("info", g.source_id, f"player without a provider id left out (did not play): {name}")
             checked = check_box(box)
             for i in checked.issues:
                 issue(i.level, g.source_id, i.message)

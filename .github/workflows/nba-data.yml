@@ -18,6 +18,12 @@ on:
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
+      from:
+        description: 'Backfill: first day, YYYY-MM-DD (empty = resume where the last load stopped)'
+        required: false
+      to:
+        description: 'Backfill: last day, YYYY-MM-DD (empty = yesterday)'
+        required: false
 
 permissions:
   contents: read
@@ -51,7 +57,16 @@ jobs:
         run: python -m nba_engine ingest
       - name: Historical load
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill'
-        run: python -m nba_engine backfill ${{ inputs.max_days && format('--max-days {0}', inputs.max_days) || '' }}
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          MAX_DAYS: ${{ inputs.max_days }}
+        run: |
+          args=()
+          [ -n "$FROM" ] && args+=(--from "$FROM")
+          [ -n "$TO" ] && args+=(--to "$TO")
+          [ -n "$MAX_DAYS" ] && args+=(--max-days "$MAX_DAYS")
+          python -m nba_engine backfill "${args[@]}"
       - name: Report
         if: always()
         run: |
