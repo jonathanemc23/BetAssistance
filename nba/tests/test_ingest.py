@@ -10,6 +10,7 @@ import pytest
 
 from conftest import FIXTURES
 from nba_engine import store
+from nba_engine.http import NotFound
 from nba_engine.ingest import backfill_resume_day, ingest_range
 from nba_engine.providers.base import Fetched
 from nba_engine.providers.espn import ParseError, parse_scoreboard, parse_summary
@@ -26,8 +27,9 @@ class FakeEspn:
     """Real ESPN responses from tests/fixtures; game 401810121 has none and fails to parse."""
     name = "espn"
 
-    def __init__(self):
+    def __init__(self, missing=ParseError):
         self.box_calls = []
+        self.missing = missing
 
     def scoreboard(self, day):
         body = (FIXTURES / "espn_scoreboard_20251120.json").read_text() if day == DAY else '{"events": []}'
@@ -37,7 +39,7 @@ class FakeEspn:
         self.box_calls.append(gid)
         f = FIXTURES / f"espn_summary_{gid}.json"
         if not f.exists():
-            raise ParseError("no fixture")
+            raise self.missing("no fixture")
         body = f.read_text()
         return parse_summary(body), Fetched("espn", "summary", gid, "u", body, NOW)
 
@@ -155,3 +157,10 @@ def test_the_report_counts_by_season():
     text = render(connect())
     assert "2025-26 | 3 | 0 | 0 | 1 |" in text  # final games: 3 regular, 1 without a box score
     assert "final games without a box score" in text
+
+
+def test_a_box_score_the_provider_doesnt_have_is_logged_and_the_rest_still_loads():
+    r = load(FakeEspn(missing=NotFound))[0]
+    assert (r.loaded, r.errors) == (2, 1)
+    assert "not found at the provider" in q("select message from nba.import_log where level = 'error'")[0][0]
+    assert "- error x1: box score not found" in render(connect())
