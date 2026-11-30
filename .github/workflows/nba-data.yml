@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily, backfill or report'
+        description: 'daily, backfill, report or features'
         default: backfill
         type: choice
-        options: [daily, backfill, report]
+        options: [daily, backfill, report, features]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
@@ -67,8 +67,14 @@ jobs:
           [ -n "$TO" ] && args+=(--to "$TO")
           [ -n "$MAX_DAYS" ] && args+=(--max-days "$MAX_DAYS")
           python -m nba_engine backfill "${args[@]}"
+      - name: Features
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'features'
+        run: |
+          set -o pipefail
+          python -m nba_engine features | tee features.md
+          { echo '## NBA features'; echo; cat features.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Report
-        if: always()
+        if: always() && inputs.mode != 'features'
         run: |
           python -m nba_engine report | tee report.md
           { echo '## NBA data'; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"

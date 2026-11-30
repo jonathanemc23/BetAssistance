@@ -7,6 +7,8 @@
   backfill          the historical load from NBA_FIRST_SEASON (resumable:
                     [--from D] [--to D] [--max-days N] [--force])
   report            what the database holds, by season
+  features          features for every stored player line, built only from
+                    earlier games, and their report [--out file.csv.gz]
 """
 from __future__ import annotations
 
@@ -132,6 +134,23 @@ def cmd_report(s: Settings, log) -> int:
     return 0
 
 
+def cmd_features(s: Settings, log, out: str | None) -> int:
+    if not _need_db(s, log):
+        return 1
+    from . import features as F
+    from .db import connect
+    from .feature_report import leaks, render
+    with connect(s.database_url) as conn:
+        games, pg, tg = F.load(conn)
+    x = F.build(games, pg, tg)
+    print(render(x, F.labels(pg)))
+    if out:
+        x.to_csv(out, index=False)
+        log.info("wrote %d rows to %s", len(x), out)
+    # Information from tip-off or later is a critical error: stop here.
+    return 1 if leaks(x) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -146,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--max-days", type=int)
     b.add_argument("--force", action="store_true", help="fetch box scores again even when stored")
     sub.add_parser("report")
+    fe = sub.add_parser("features")
+    fe.add_argument("--out", help="also write the features to this file (.csv or .csv.gz)")
     args = ap.parse_args(argv)
     s = Settings.from_env()
     log = setup(s.log_level)
@@ -159,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_backfill(s, log, run_id, args.start, args.end, args.max_days, args.force)
     if args.cmd == "report":
         return cmd_report(s, log)
+    if args.cmd == "features":
+        return cmd_features(s, log, args.out)
     return cmd_fetch(s, log, args.date)
 
 

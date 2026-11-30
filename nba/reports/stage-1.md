@@ -93,9 +93,10 @@ The 38 final games without a box score, all in 2025-26:
   without a profile (no `id`), in 11 games marked as DNP and in 22 not
   marked but with "--" minutes and zeros (all the same player, CHI's
   Olbrich). Such a player is now left out and named in the import log
-  (`info`); a player with real stats and no id is still an error. These games are loaded again with `backfill --from 2025-10-01
-  --to 2026-04-28` (new workflow inputs `from` and `to`); stored games
-  are skipped.
+  (`info`); a player with real stats and no id is still an error. All 33
+  were loaded again (`backfill --from 2025-10-01 --to 2026-04-28`, PRs #60
+  and #61): 2025-26 now has 5 final games without a box score, 34,635
+  player rows, 122 MB in all.
 - 5 playoff games (from 2026-04-30, e.g. 401869402) where ESPN's summary
   answers 404. They stay as gaps, logged; they are under 0.1% of the
   games and only matter for those players' rolling windows.
