@@ -182,6 +182,11 @@ def _team_line(t: dict) -> TeamLine:
     )
 
 
+def _blank(stats: list | None) -> bool:
+    """No stats, or only "--", "0" and "0-0": a line with nothing in it."""
+    return all(str(x).strip() in ("", "--", "0", "0-0") for x in stats or [])
+
+
 def parse_summary(body: str) -> BoxScore:
     try:
         data = json.loads(body)
@@ -196,9 +201,10 @@ def parse_summary(body: str) -> BoxScore:
                 keys = block.get("keys") or []
                 for a in block.get("athletes", []):
                     ath = a.get("athlete") or {}
-                    if "id" not in ath and (a.get("didNotPlay") or not a.get("stats")):
+                    if "id" not in ath and (a.get("didNotPlay") or _blank(a.get("stats"))):
                         # ESPN lists some two-way players who sat out without
-                        # a profile (no id). Nothing of theirs is lost.
+                        # a profile (no id), at times not marked as DNP but
+                        # with "--" minutes and zeros. Nothing of theirs is lost.
                         unlisted.append(ath.get("displayName") or ath.get("shortName") or "?")
                         continue
                     players.append(_player_line(a, keys, team_id))
