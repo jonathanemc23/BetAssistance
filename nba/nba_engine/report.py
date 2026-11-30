@@ -82,6 +82,11 @@ def render(conn) -> str:
             problems.append(f"{s['season']}: a team has {s['team_games_max']} regular-season games (82, +1 for the Cup final)")
     lines += ["", "Flags: " + (", ".join(f"{f} {n}" for f, n in flag_counts(conn)) or "none"),
               "Import log: " + (", ".join(f"{lv} {n}" for lv, n in issue_counts(conn)) or "empty")]
+    errors = conn.execute(
+        """select message, count(*), min(source_key) from nba.import_log where level = 'error'
+           group by message order by 2 desc limit 10""").fetchall()
+    for message, n, key in errors:
+        lines.append(f"- error x{n}: {message} (e.g. {key})")
     total = sum(n for _, n in storage(conn))
     lines.append(f"Storage (schema nba): {total / 1e6:.1f} MB")
     lines += ["", "Problems: " + ("; ".join(problems) if problems else "none")]

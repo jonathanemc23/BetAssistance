@@ -15,6 +15,7 @@ from typing import Callable
 
 from . import ids, store
 from .providers.base import Provider
+from .http import NotFound
 from .providers.espn import ParseError
 from .validate import check_box
 
@@ -84,6 +85,10 @@ def ingest_day(provider: Provider, conn, day: date, run_id: str, force: bool = F
                 box, braw = provider.box_score(g.source_id)
             except ParseError as err:
                 issue("error", g.source_id, f"box score unreadable: {err}")
+                continue
+            except NotFound:
+                # ESPN lists some finished games without a summary page.
+                issue("error", g.source_id, "box score not found at the provider (HTTP 404)")
                 continue
             store.save_raw(conn, braw)
             checked = check_box(box)
