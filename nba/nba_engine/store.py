@@ -178,49 +178,110 @@ _STATS = ("minutes", "points", "rebounds", "oreb", "dreb", "assists", "fgm", "fg
           "turnovers", "steals", "blocks", "fouls", "plus_minus")
 
 
+def _player_ids(conn, source: str, players: list[PlayerLine], day: date, now: datetime) -> dict[str, str]:
+    """player_id for each player of a game, in a few round trips (one lookup,
+    then the new players and the updates sent together): what player_id()
+    does one player at a time, for a database far from the loader."""
+    wanted = list(dict.fromkeys(p.player_source_id for p in players))
+    rows = conn.execute(
+        "select source_id, internal_id from nba.external_ids where entity = 'player' and source = %s"
+        " and source_id = any(%s)", (source, wanted)).fetchall()
+    known = dict(rows)
+    by_source = {p.player_source_id: p for p in players}
+    new = [sid for sid in wanted if sid not in known]
+    with conn.cursor() as cur:
+        if new:
+            cur.executemany(
+                """insert into nba.players (player_id, name, position, first_seen, last_seen)
+                   values (%s, %s, %s, %s, %s) on conflict (player_id) do nothing""",
+                [(ids.new_player_id(source, sid), by_source[sid].name, by_source[sid].position, day, day)
+                 for sid in new])
+            cur.executemany(
+                """insert into nba.external_ids (entity, source, source_id, internal_id, linked_at, link_method)
+                   values ('player', %s, %s, %s, %s, 'created') on conflict do nothing""",
+                [(source, sid, ids.new_player_id(source, sid), now) for sid in new])
+        old = [sid for sid in wanted if sid in known]
+        if old:
+            cur.executemany(
+                """update nba.players set
+                     name = %s, position = coalesce(%s, position),
+                     first_seen = least(first_seen, %s), last_seen = greatest(last_seen, %s)
+                   where player_id = %s""",
+                [(by_source[sid].name, by_source[sid].position, day, day, known[sid]) for sid in old])
+    return {**known, **{sid: ids.new_player_id(source, sid) for sid in new}}
+
+
+def _note_teams(conn, spells: dict[str, str], day: date) -> None:
+    """note_team() for every player of a game at once."""
+    open_ = {pid: (tid, frm) for pid, tid, frm in conn.execute(
+        "select player_id, team_id, from_date from nba.player_team_spells where player_id = any(%s) and to_date is null",
+        (list(spells),)).fetchall()}
+    close, start = [], []
+    for pid, tid in spells.items():
+        o = open_.get(pid)
+        if o and (o[0] == tid or day <= o[1]):
+            continue
+        if o:
+            close.append((day - timedelta(days=1), pid, o[0], o[1]))
+        start.append((pid, tid, day))
+    with conn.cursor() as cur:
+        if close:
+            cur.executemany(
+                "update nba.player_team_spells set to_date = %s where player_id = %s and team_id = %s and from_date = %s",
+                close)
+        if start:
+            cur.executemany(
+                "insert into nba.player_team_spells (player_id, team_id, from_date) values (%s, %s, %s)"
+                " on conflict do nothing", start)
+
+
 def save_box(conn, source: str, box: BoxScore, flags: dict[str, list[str]], fetched_at: datetime, now: datetime) -> int:
-    """Replaces a final game's player and team lines. Returns the player rows written."""
+    """Replaces a final game's player and team lines. Returns the player rows written.
+
+    Rows go in batches (executemany), so a game costs a handful of round
+    trips to the database, not several per player."""
     g = box.game
     gid = save_game(conn, source, g, fetched_at, now)
     available = conn.execute("select final_at from nba.games where game_id = %s", (gid,)).fetchone()[0]
     day = g.tipoff_at.astimezone(ids.EASTERN).date()
-    side = {g.home.source_id: (team_id(conn, source, g.home, now), team_id(conn, source, g.away, now), True),
-            g.away.source_id: (team_id(conn, source, g.away, now), team_id(conn, source, g.home, now), False)}
+    home_id, away_id = team_id(conn, source, g.home, now), team_id(conn, source, g.away, now)
+    side = {g.home.source_id: (home_id, away_id, True), g.away.source_id: (away_id, home_id, False)}
+    players = [p for p in box.players if p.team_source_id in side]
+    pids = _player_ids(conn, source, players, day, now)
+    _note_teams(conn, {pids[p.player_source_id]: side[p.team_source_id][0] for p in players}, day)
     conn.execute("delete from nba.player_games where game_id = %s", (gid,))
     conn.execute("delete from nba.team_games where game_id = %s", (gid,))
-    n = 0
+    rows = []
     minutes_by_team: dict[str, float] = {}
-    for p in box.players:
-        if p.team_source_id not in side:
-            continue
+    for p in players:
         tid, opp, home = side[p.team_source_id]
-        pid = player_id(conn, source, p, day, now)
-        note_team(conn, pid, tid, day)
         f = list(dict.fromkeys(flags.get(p.player_source_id, [])))
         if p.ejected:
             f.append("ejected")
-        conn.execute(
-            f"""insert into nba.player_games (game_id, player_id, team_id, opponent_id, home, starter, did_not_play,
-                   dnp_reason, {", ".join(_STATS)}, flags, available_at, source, fetched_at)
-                values (%s, %s, %s, %s, %s, %s, %s, %s, {", ".join(["%s"] * len(_STATS))}, %s, %s, %s, %s)
-                on conflict (game_id, player_id) do nothing""",
-            (gid, pid, tid, opp, home, p.starter, p.did_not_play, p.dnp_reason,
-             *[getattr(p, k) for k in _STATS], ",".join(f), available, source, fetched_at))
-        n += 1
+        rows.append((gid, pids[p.player_source_id], tid, opp, home, p.starter, p.did_not_play, p.dnp_reason,
+                     *[getattr(p, k) for k in _STATS], ",".join(f), available, source, fetched_at))
         if p.minutes is not None:
             minutes_by_team[tid] = minutes_by_team.get(tid, 0.0) + p.minutes
+    teams = []
     for t in box.teams:
         if t.team_source_id not in side:
             continue
         tid, opp, home = side[t.team_source_id]
         mins = minutes_by_team.get(tid)
-        conn.execute(
-            """insert into nba.team_games (game_id, team_id, opponent_id, home, minutes, points, rebounds, oreb, dreb,
-                   assists, fgm, fga, tpm, tpa, ftm, fta, turnovers, possessions, available_at)
-               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-            (gid, tid, opp, home, round(mins / 5) if mins else None, t.points, t.rebounds, t.oreb, t.dreb,
-             t.assists, t.fgm, t.fga, t.tpm, t.tpa, t.ftm, t.fta, t.turnovers, possessions(t), available))
-    return n
+        teams.append((gid, tid, opp, home, round(mins / 5) if mins else None, t.points, t.rebounds, t.oreb, t.dreb,
+                      t.assists, t.fgm, t.fga, t.tpm, t.tpa, t.ftm, t.fta, t.turnovers, possessions(t), available))
+    with conn.cursor() as cur:
+        cur.executemany(
+            f"""insert into nba.player_games (game_id, player_id, team_id, opponent_id, home, starter, did_not_play,
+                   dnp_reason, {", ".join(_STATS)}, flags, available_at, source, fetched_at)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, {", ".join(["%s"] * len(_STATS))}, %s, %s, %s, %s)
+                on conflict (game_id, player_id) do nothing""", rows)
+        if teams:
+            cur.executemany(
+                """insert into nba.team_games (game_id, team_id, opponent_id, home, minutes, points, rebounds, oreb,
+                       dreb, assists, fgm, fga, tpm, tpa, ftm, fta, turnovers, possessions, available_at)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", teams)
+    return len(rows)
 
 
 def start_run(conn, run_id: str, kind: str, now: datetime) -> None:

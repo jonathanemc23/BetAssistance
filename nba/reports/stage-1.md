@@ -69,9 +69,12 @@ training. No critical errors.
 
 ## Not yet done
 
-- The load into Supabase: after the merge, run NBA data → backfill. It is
-  expected to take about 25 minutes for four seasons at 0.5 s between
-  requests. Then add its report here.
+- The load into Supabase: started 2026-11-29 23:30 UTC (NBA data →
+  backfill). It runs slower than the local trial: each of the 5 or so small
+  queries per player row waits 20-30 ms for the database in another data
+  centre. `store.save_box` now sends a game's rows in batches (a handful of
+  round trips per game instead of about 130), for the next loads. Its
+  report goes here when it finishes.
 - Player matching for a second provider (name + team + birth date) waits
   until there is a second provider.
 
