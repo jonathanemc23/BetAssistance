@@ -99,3 +99,16 @@ def test_a_player_with_stats_but_no_id_is_a_parse_error():
     del line["athlete"]["id"]
     with pytest.raises(ParseError):
         parse_summary(json.dumps(data))
+
+
+def test_a_player_without_an_id_not_marked_dnp_but_with_a_blank_line_is_left_out_too():
+    import json
+    data = json.loads((FIXTURES / "espn_summary_401810126.json").read_text())
+    for side in data["boxscore"]["players"]:
+        for block in side["statistics"]:
+            for a in block["athletes"]:
+                if "id" not in a["athlete"]:
+                    # As ESPN sent it for game 401810150.
+                    a["didNotPlay"] = False
+                    a["stats"] = ["--"] + ["0", "0-0", "0-0", "0-0"] + ["0"] * 9
+    assert parse_summary(json.dumps(data)).unlisted == ["Olbrich"]
