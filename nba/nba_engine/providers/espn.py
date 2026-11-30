@@ -189,18 +189,25 @@ def parse_summary(body: str) -> BoxScore:
         comp = header["competitions"][0]
         game = _game(header["id"], header["season"], comp, comp.get("status", {}))
         players: list[PlayerLine] = []
+        unlisted: list[str] = []
         for side in data.get("boxscore", {}).get("players", []):
             team_id = str(side["team"]["id"])
             for block in side.get("statistics", []):
                 keys = block.get("keys") or []
                 for a in block.get("athletes", []):
+                    ath = a.get("athlete") or {}
+                    if "id" not in ath and (a.get("didNotPlay") or not a.get("stats")):
+                        # ESPN lists some two-way players who sat out without
+                        # a profile (no id). Nothing of theirs is lost.
+                        unlisted.append(ath.get("displayName") or ath.get("shortName") or "?")
+                        continue
                     players.append(_player_line(a, keys, team_id))
         scores = {game.home.source_id: game.home_score, game.away.source_id: game.away_score}
         teams = []
         for t in data.get("boxscore", {}).get("teams", []):
             line = _team_line(t)
             teams.append(TeamLine(**{**line.__dict__, "points": scores.get(line.team_source_id)}))
-        return BoxScore(game=game, players=players, teams=teams)
+        return BoxScore(game=game, players=players, teams=teams, unlisted=unlisted)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as err:
         raise ParseError(f"summary: {err!r}") from err
 

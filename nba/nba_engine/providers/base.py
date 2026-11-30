@@ -91,6 +91,9 @@ class BoxScore:
     game: Game
     players: list[PlayerLine] = field(default_factory=list)
     teams: list[TeamLine] = field(default_factory=list)
+    # Names listed without a provider id. Only players who did not play are
+    # left out this way; a player with stats and no id is a parse error.
+    unlisted: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
