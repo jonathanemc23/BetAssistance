@@ -9,6 +9,8 @@
   report            what the database holds, by season
   features          features for every stored player line, built only from
                     earlier games, and their report [--out file.csv.gz]
+  backtest          walk-forward backtest of the baseline and gbm models
+                    [--from D] [--to D] [--no-store]
 """
 from __future__ import annotations
 
@@ -151,6 +153,34 @@ def cmd_features(s: Settings, log, out: str | None) -> int:
     return 1 if leaks(x) else 0
 
 
+def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool) -> int:
+    if not _need_db(s, log):
+        return 1
+    from . import backtest as B
+    from . import features as F
+    from .db import connect
+    from .feature_report import leaks
+    with connect(s.database_url) as conn:
+        games, pg, tg = F.load(conn)
+    x = F.build(games, pg, tg)
+    if leaks(x):
+        log.error("features use information from tip-off or later: not backtesting")
+        return 1
+    d = B.dataset(x, F.labels(pg))
+    # Default: from the second season loaded (the first only trains).
+    start = start or date(s.first_season, 10, 1)
+    end = end or _today_eastern()
+    t0, t1 = B.utc(start), B.utc(end)
+    res, models, trained_to = B.walk_forward(d, t0, t1, log=log)
+    print(B.render(res, models, t0, t1))
+    if keep:
+        with connect(s.database_url) as conn:
+            conn.autocommit = True
+            B.store(conn, run_id, res, models, t0, t1, trained_to, datetime.now(timezone.utc))
+        log.info("stored as backtest runs %s-*", run_id)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -167,6 +197,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("report")
     fe = sub.add_parser("features")
     fe.add_argument("--out", help="also write the features to this file (.csv or .csv.gz)")
+    bt = sub.add_parser("backtest")
+    bt.add_argument("--from", dest="start", type=date.fromisoformat)
+    bt.add_argument("--to", dest="end", type=date.fromisoformat)
+    bt.add_argument("--no-store", action="store_true", help="don't write models and metrics to the database")
     args = ap.parse_args(argv)
     s = Settings.from_env()
     log = setup(s.log_level)
@@ -182,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_report(s, log)
     if args.cmd == "features":
         return cmd_features(s, log, args.out)
+    if args.cmd == "backtest":
+        return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store)
     return cmd_fetch(s, log, args.date)
 
 

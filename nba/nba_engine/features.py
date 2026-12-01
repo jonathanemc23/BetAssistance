@@ -383,4 +383,5 @@ FEATURE_NAMES = (
 
 def labels(pg: pd.DataFrame) -> pd.DataFrame:
     """What happened, for the same rows (kept apart from the features)."""
-    return pg[["game_id", "player_id", "did_not_play", "minutes", "points", "rebounds", "assists", "flags"]]
+    return pg[["game_id", "player_id", "did_not_play", "minutes", "points", "rebounds", "assists", "flags",
+               "available_at"]]

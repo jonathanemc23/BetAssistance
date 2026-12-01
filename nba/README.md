@@ -28,7 +28,10 @@ is built.
 | `nba_engine/report.py` | What the database holds, by season, and the problems found |
 | `nba_engine/features.py` | Features for one player before one game (form, season, rest, opponent, pace), built only from games final before tip-off |
 | `nba_engine/feature_report.py` | The features report: coverage, the time check, and whether the features carry signal |
-| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features` |
+| `nba_engine/dists.py` | Distributions: negative binomials mixed over a minutes grid, Over/Under/Push for a line, scores (CRPS), calibration |
+| `nba_engine/models.py` | The models: `baseline` (the player's own averages) and `gbm` (LightGBM on all features), with a shared spread, stacking and calibration |
+| `nba_engine/backtest.py` | Walk-forward backtests by date: error, calibration, 10-90% coverage, Over/Under and Push, with intervals from a bootstrap by date |
+| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features`, `backtest` |
 | `tests/` | Unit tests, with real ESPN responses in `tests/fixtures/` |
 
 The database schema is `backend/src/main/resources/db/migration/V4__nba.sql`
@@ -49,6 +52,7 @@ python -m nba_engine backfill [--max-days 200]    # from NBA_FIRST_SEASON; resum
 python -m nba_engine backfill --from 2025-01-10 --to 2025-01-12 --force   # load some days again
 python -m nba_engine report
 python -m nba_engine features [--out features.csv.gz]   # build and check the features
+python -m nba_engine backtest [--from 2023-10-01] [--to D] [--no-store]   # walk-forward, both models
 ```
 
 Database tests (`tests/test_ingest.py`) run when `TEST_DATABASE_URL` points

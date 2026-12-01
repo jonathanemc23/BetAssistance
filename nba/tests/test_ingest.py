@@ -179,3 +179,22 @@ def test_features_build_from_the_database_for_every_stored_line():
     assert (x["games_played"] == 0).all() and x["points_l5"].isna().all()
     from nba_engine.feature_report import render
     assert "0 rows use information from tip-off or later (ok)" in render(x, F.labels(pg))
+
+
+def test_a_backtest_is_stored_as_candidate_models_runs_and_metrics():
+    from nba_engine import backtest as B
+    from nba_engine import features as F
+    from test_features import league
+    games, pg, tg = league(seed=5)
+    d = B.dataset(F.build(games, pg, tg), F.labels(pg))
+    start, end = datetime(2025, 11, 1, 12, tzinfo=timezone.utc), datetime(2025, 12, 1, 12, tzinfo=timezone.utc)
+    res, models, trained_to = B.walk_forward(d, start, end)
+    with connect() as c:
+        c.autocommit = True
+        B.store(c, "bt-test", res, models, start, end, trained_to, NOW)
+    assert q("select count(*), min(status) from nba.models") == [(8, "candidate")]
+    assert sorted(r[0] for r in q("select run_id from nba.backtest_runs")) == ["bt-test-baseline", "bt-test-gbm"]
+    lo, v, hi = q("""select ci_low, metric_value, ci_high from nba.backtest_metrics
+                     where run_id = 'bt-test-gbm' and market = 'points' and metric = 'crps_diff'""")[0]
+    assert lo <= v <= hi
+    assert q("select count(*) from nba.backtest_metrics where slice = 'all' and metric = 'mae'")[0][0] == 8
