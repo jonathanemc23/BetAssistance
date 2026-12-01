@@ -164,3 +164,18 @@ def test_a_box_score_the_provider_doesnt_have_is_logged_and_the_rest_still_loads
     assert (r.loaded, r.errors) == (2, 1)
     assert "not found at the provider" in q("select message from nba.import_log where level = 'error'")[0][0]
     assert "- error x1: box score not found" in render(connect())
+
+
+def test_features_build_from_the_database_for_every_stored_line():
+    from nba_engine import features as F
+    from nba_engine.feature_report import leaks
+    load(FakeEspn())
+    with connect() as c:
+        games, pg, tg = F.load(c)
+    x = F.build(games, pg, tg)
+    assert len(x) == q("select count(*) from nba.player_games")[0][0]
+    assert leaks(x) == 0
+    # One day loaded: nobody has an earlier game yet.
+    assert (x["games_played"] == 0).all() and x["points_l5"].isna().all()
+    from nba_engine.feature_report import render
+    assert "0 rows use information from tip-off or later (ok)" in render(x, F.labels(pg))

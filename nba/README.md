@@ -26,7 +26,9 @@ is built.
 | `nba_engine/validate.py` | Checks each box score before it is stored: impossible stats, odd minutes, totals that don't add up, duplicates |
 | `nba_engine/ingest.py` | Loads days: the historical load (resumable) and the daily update |
 | `nba_engine/report.py` | What the database holds, by season, and the problems found |
-| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report` |
+| `nba_engine/features.py` | Features for one player before one game (form, season, rest, opponent, pace), built only from games final before tip-off |
+| `nba_engine/feature_report.py` | The features report: coverage, the time check, and whether the features carry signal |
+| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features` |
 | `tests/` | Unit tests, with real ESPN responses in `tests/fixtures/` |
 
 The database schema is `backend/src/main/resources/db/migration/V4__nba.sql`
@@ -46,6 +48,7 @@ python -m nba_engine ingest                       # yesterday and today (US East
 python -m nba_engine backfill [--max-days 200]    # from NBA_FIRST_SEASON; resumes where it stopped
 python -m nba_engine backfill --from 2025-01-10 --to 2025-01-12 --force   # load some days again
 python -m nba_engine report
+python -m nba_engine features [--out features.csv.gz]   # build and check the features
 ```
 
 Database tests (`tests/test_ingest.py`) run when `TEST_DATABASE_URL` points
@@ -90,6 +93,11 @@ daily run also keeps the free Supabase project from pausing.
   made before it and stores which one (`availability_id`, `play_probability`).
 - Predictions are insert-only, with model name and version, so any past
   prediction can be reproduced.
+- Features use only games final strictly before tip-off. History is joined
+  to a row in one place (`features._asof`), and a test changes every later
+  game and checks that no earlier feature moves. Historical features are
+  computed when needed (seconds), not stored: they come from the stored
+  games, and storing them would take most of the free database.
 
 ## Data source and licence
 

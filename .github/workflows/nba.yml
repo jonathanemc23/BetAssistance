@@ -58,3 +58,4 @@ jobs:
           grep -q "'loaded': 0" second.txt
           python -m nba_engine ingest
           python -m nba_engine report
+          python -m nba_engine features
