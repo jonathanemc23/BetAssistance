@@ -90,7 +90,10 @@ def score(test: pd.DataFrame, f: Forecast, family: str) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True)
 
 
-def walk_forward(d: pd.DataFrame, start: datetime, end: datetime, families=("baseline", "gbm"),
+ALL_FAMILIES = ("baseline", "ridge", "glm", "gbm", "blend")
+
+
+def walk_forward(d: pd.DataFrame, start: datetime, end: datetime, families=ALL_FAMILIES,
                  step_days: int = STEP_DAYS, log=None) -> tuple[pd.DataFrame, dict[str, PropModel], datetime]:
     results, models, last_cut = [], {}, start
     for t0, t1 in windows(start, end, step_days):
@@ -136,6 +139,9 @@ def metrics(r: pd.DataFrame) -> dict[str, float]:
         "log_loss": float(-np.mean(o * np.log(p) + (1 - o) * np.log(1 - p))),
         "ece": _ece(p, o),
         "over_rate": float(o.mean()),
+        # Predicted minus observed where the forecast was confident (P(Over) above 60% / below 40%).
+        "gap_above_60": float((p[p > 0.6] - o[p > 0.6]).mean()) if (p > 0.6).any() else np.nan,
+        "gap_below_40": float((p[p < 0.4] - o[p < 0.4]).mean()) if (p < 0.4).any() else np.nan,
     }
     if r["p_push"].notna().any():
         out["push_predicted"] = float(r["p_push"].mean())
@@ -177,6 +183,14 @@ def compare(res: pd.DataFrame, market: str, a: str = "gbm", b: str = "baseline",
             i = rng.integers(0, len(dates), len(dates))
             boots.append(s[i].sum() / n[i].sum())
         out[c] = (float(s.sum() / n.sum()), float(np.quantile(boots, 0.025)), float(np.quantile(boots, 0.975)))
+    return out
+
+
+def winners(res: pd.DataFrame) -> dict[str, str]:
+    """The family with the lowest CRPS (the whole distribution) per market."""
+    out = {}
+    for market, g in res.groupby("market"):
+        out[market] = g.groupby("model")["crps"].mean().idxmin()
     return out
 
 
@@ -237,37 +251,47 @@ def _season(s: int) -> str:
 
 def render(res: pd.DataFrame, models: dict[str, PropModel], start: datetime, end: datetime) -> str:
     fams = list(models)
+    win = winners(res)
     out = [f"Walk-forward backtest, {start.date()} to {end.date()}, retrained every {STEP_DAYS} days. "
-           f"Played rows with {MIN_GAMES}+ earlier games; Over/Under at floor(last-10 average) + 0.5.", ""]
+           f"Played rows with {MIN_GAMES}+ earlier games; Over/Under at floor(last-10 average) + 0.5.", "",
+           "Best family per market (lowest CRPS): " + ", ".join(f"{m} {win[m]}" for m in MARKETS if m in win), ""]
     for market in MARKETS:
         rm = res[res.market == market]
         out += [f"### {market.capitalize()}", "",
-                "Model | Rows | MAE | RMSE | Bias | CRPS | 10-90% coverage | Brier | Log loss | ECE",
+                "Model | Rows | MAE | CRPS | 10-90% coverage | Brier | Log loss | ECE | Gap above 60% | Gap below 40%",
                 "--- | --- | --- | --- | --- | --- | --- | --- | --- | ---"]
         for fam in fams:
             m = metrics(rm[rm.model == fam])
-            out.append(f"{fam} | {m['n']:,} | {m['mae']:.3f} | {m['rmse']:.3f} | {m['bias']:+.3f} | {m['crps']:.3f} | "
-                       f"{m['coverage_80']:.1%} | {m['brier']:.4f} | {m['log_loss']:.4f} | {m['ece']:.4f}")
-        if "gbm" in fams and "baseline" in fams:
-            c = compare(res, market)
-            out += ["", "gbm minus baseline (negative = gbm better), 95% interval by date: " + "; ".join(
-                f"{k} {v:+.4f} [{lo:+.4f}, {hi:+.4f}]" for k, (v, lo, hi) in c.items())]
+            out.append(f"{fam} | {m['n']:,} | {m['mae']:.3f} | {m['crps']:.3f} | {m['coverage_80']:.1%} | "
+                       f"{m['brier']:.4f} | {m['log_loss']:.4f} | {m['ece']:.4f} | {m['gap_above_60']:+.3f} | "
+                       f"{m['gap_below_40']:+.3f}")
+        if "baseline" in fams:
+            out += ["", "Minus baseline (negative = better), 95% interval by date:"]
+            for fam in fams:
+                if fam == "baseline":
+                    continue
+                c = compare(res, market, fam, "baseline")
+                out.append(f"- {fam}: " + "; ".join(f"{k} {v:+.4f} [{lo:+.4f}, {hi:+.4f}]" for k, (v, lo, hi) in c.items()))
+        best = win[market]
+        others = [f for f in fams if f != best]
+        if others:
+            second = min(others, key=lambda f: rm[rm.model == f]["crps"].mean())
+            v, lo, hi = compare(res, market, best, second)["crps"]
+            out.append(f"Best {best} minus next {second}, CRPS {v:+.4f} [{lo:+.4f}, {hi:+.4f}]")
         if market != "minutes":
             out.append("Push at the nearest integer line: " + "; ".join(
                 f"{fam} predicted {metrics(rm[rm.model == fam])['push_predicted']:.1%}" for fam in fams)
                 + f", observed {metrics(rm[rm.model == fams[0]])['push_observed']:.1%}")
-        out += ["", "By season (MAE, Brier): " + "; ".join(
-            f"{_season(s)} " + ", ".join(f"{fam} {metrics(g[g.model == fam])['mae']:.3f} / "
-                                        f"{metrics(g[g.model == fam])['brier']:.4f}" for fam in fams)
+        out += ["", "By season (CRPS): " + "; ".join(
+            f"{_season(s)} " + ", ".join(f"{fam} {g[g.model == fam]['crps'].mean():.3f}" for fam in fams)
             for s, g in rm.groupby("season")),
-            "By role (MAE): " + "; ".join(
-            f"{'starters' if k else 'bench'} " + ", ".join(f"{fam} {metrics(g[g.model == fam])['mae']:.3f}" for fam in fams)
+            "By role (CRPS): " + "; ".join(
+            f"{'starters' if k else 'bench'} " + ", ".join(f"{fam} {g[g.model == fam]['crps'].mean():.3f}" for fam in fams)
             for k, g in rm.groupby("starter")), ""]
-    if "gbm" in fams:
-        out += ["### Calibration of P(Over), points, gbm", "", "Predicted | Observed | Rows", "--- | --- | ---"]
-        for _, r in reliability(res, "points", "gbm").iterrows():
-            out.append(f"{r.predicted:.1%} | {r.observed:.1%} | {int(r.n):,}")
-        out += ["", "Most used features (share of gain), last gbm:"]
+        out += [f"Calibration of P(Over), {best}: " + ", ".join(
+            f"{r.predicted:.0%}->{r.observed:.0%} (n={int(r.n):,})" for _, r in reliability(res, market, best).iterrows()), ""]
+    if "gbm" in models:
+        out += ["Most used features (share of gain), last gbm:"]
         for market in MARKETS:
             out.append(f"- {market}: " + ", ".join(f"{n} {g:.0%}" for n, g in models['gbm'].importance(market, 6)))
     out += ["", "These are measures of prediction quality only. There are no betting odds here, so nothing "

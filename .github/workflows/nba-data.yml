@@ -1,7 +1,8 @@
 name: NBA data
 
 # The NBA engine's data runs against the real database (DATABASE_URL secret):
-# every morning the daily update (yesterday's results and today's games);
+# every morning the daily update (yesterday's results and today's games)
+# and the predictions for today's games;
 # by hand, the historical load from 2022-23, which resumes where it stopped.
 # Only schema nba is written; the community tables and the bankroll (on the
 # phone) are never touched.
@@ -23,6 +24,9 @@ on:
         required: false
       to:
         description: 'Backfill or backtest: last day, YYYY-MM-DD (empty = yesterday / today)'
+        required: false
+      families:
+        description: 'Backtest: model families, comma-separated (empty = all)'
         required: false
 
 permissions:
@@ -55,6 +59,9 @@ jobs:
       - name: Daily update
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine ingest
+      - name: Predictions for the next games
+        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        run: python -m nba_engine predict
       - name: Historical load
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill'
         env:
@@ -78,11 +85,13 @@ jobs:
         env:
           FROM: ${{ inputs.from }}
           TO: ${{ inputs.to }}
+          FAMILIES: ${{ inputs.families }}
         run: |
           set -o pipefail
           args=()
           [ -n "$FROM" ] && args+=(--from "$FROM")
           [ -n "$TO" ] && args+=(--to "$TO")
+          [ -n "$FAMILIES" ] && args+=(--families "$FAMILIES")
           python -m nba_engine backtest "${args[@]}" | tee backtest.md
           { echo '## NBA backtest'; echo; cat backtest.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Report
