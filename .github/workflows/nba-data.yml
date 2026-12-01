@@ -11,18 +11,18 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily, backfill, report or features'
+        description: 'daily, backfill, report, features or backtest'
         default: backfill
         type: choice
-        options: [daily, backfill, report, features]
+        options: [daily, backfill, report, features, backtest]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
       from:
-        description: 'Backfill: first day, YYYY-MM-DD (empty = resume where the last load stopped)'
+        description: 'Backfill or backtest: first day, YYYY-MM-DD (empty = backfill resumes; backtest from the second season)'
         required: false
       to:
-        description: 'Backfill: last day, YYYY-MM-DD (empty = yesterday)'
+        description: 'Backfill or backtest: last day, YYYY-MM-DD (empty = yesterday / today)'
         required: false
 
 permissions:
@@ -73,8 +73,20 @@ jobs:
           set -o pipefail
           python -m nba_engine features | tee features.md
           { echo '## NBA features'; echo; cat features.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Backtest
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backtest'
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+        run: |
+          set -o pipefail
+          args=()
+          [ -n "$FROM" ] && args+=(--from "$FROM")
+          [ -n "$TO" ] && args+=(--to "$TO")
+          python -m nba_engine backtest "${args[@]}" | tee backtest.md
+          { echo '## NBA backtest'; echo; cat backtest.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Report
-        if: always() && inputs.mode != 'features'
+        if: always() && inputs.mode != 'features' && inputs.mode != 'backtest'
         run: |
           python -m nba_engine report | tee report.md
           { echo '## NBA data'; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"
