@@ -198,6 +198,11 @@ def test_a_backtest_is_stored_as_candidate_models_runs_and_metrics():
                      where run_id = 'bt-test-gbm' and market = 'points' and metric = 'crps_diff'""")[0]
     assert lo <= v <= hi
     assert q("select count(*) from nba.backtest_metrics where slice = 'all' and metric = 'mae'")[0][0] == 8
+    # Calibration bins: the observed rate of Over is a share, beside the predicted one.
+    bins = q("""select metric_value from nba.backtest_metrics
+                where run_id = 'bt-test-gbm' and market = 'points' and slice like 'p_over_bin=%%'
+                  and metric = 'observed'""")
+    assert bins and all(0 <= v <= 1 for (v,) in bins)
 
 
 def test_predictions_for_an_upcoming_game_are_stored_once_with_their_report():
@@ -230,3 +235,5 @@ def test_predictions_for_an_upcoming_game_are_stored_once_with_their_report():
     import json
     pmf = json.loads(q("select pmf_json from nba.predictions where market = 'points' limit 1")[0][0])
     assert abs(sum(pmf["p"]) - 1) < 0.01
+    assert sorted(q("select name, status from nba.models")) == [(m, "production") for m in
+                                                                ("assists", "minutes", "points", "rebounds")]

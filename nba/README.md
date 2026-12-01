@@ -122,7 +122,7 @@ the engine changes.
 | 1. Historical load and daily update, validation, import log ([report](reports/stage-1.md)) | Done |
 | 2. Features (windows, rates, rest, opponent) with time cut-off ([report](reports/stage-2.md)) | Done |
 | 3. Minutes, points, rebounds and assists as distributions, Over/Under/Push, walk-forward backtest ([report](reports/stage-3.md)) | Done |
-| 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | In review |
-| 5. Server endpoints `/api/nba/*` | |
+| 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | Done |
+| 5. Server endpoints `/api/nba/*`, read-only ([report](reports/stage-5.md)) | In review |
 | 6. NBA Intelligence screens in the app | |
 | 7. Documentation and acceptance review | |

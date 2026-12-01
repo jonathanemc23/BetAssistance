@@ -167,11 +167,14 @@ def run(conn, now: datetime, run_id: str, hours: int = HORIZON_HOURS, log=None) 
     rows = []
     for m in MARKETS:
         fam = PRODUCTION[m]
+        # The model making today's predictions is the market's production model; the one before it retires.
+        conn.execute("update nba.models set status = 'retired' where name = %s and status = 'production' and version <> %s",
+                     (m, versions[m]))
         conn.execute(
             """insert into nba.models (name, version, family, params_json, code_hash, trained_to, trained_at, status, notes)
-               values (%s, %s, %s, %s, %s, %s, %s, 'candidate', 'daily predictions')
+               values (%s, %s, %s, %s, %s, %s, %s, 'production', 'daily predictions')
                on conflict (name, version) do update set trained_to = excluded.trained_to,
-                                                         trained_at = excluded.trained_at""",
+                                                         trained_at = excluded.trained_at, status = 'production'""",
             (m, versions[m], fam, params_json(fitted[fam]), h, d["available_at"].max(), now))
         new = rows_for(x, forecasts[fam], m, versions[m], now, run_id, play_p, report_id, fitted[fam])
         prev = done[(done.market == m) & (done.model_version == versions[m])].set_index(["player_id", "game_id"])["at"]
