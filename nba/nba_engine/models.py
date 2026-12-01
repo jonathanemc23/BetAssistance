@@ -18,9 +18,17 @@ Three layers:
    fixes the shape and level of each distribution, so P(Over) is
    calibrated at any line.
 
-The spread and calibration are fitted on games the means never saw: the means are trained on
-the first CALIBRATION_SPLIT of the training period, the spread on the rest,
-then the means are trained again on all of it.
+The spread and calibration are fitted on games the means never saw: the
+means are trained on the first CALIBRATION_SPLIT of the training period,
+the rest calibrates them, and the means are *not* trained again on all of
+it: a model trained on more data is sharper than the one the calibration
+measured, and that made P(Over) overconfident above 60%. The features
+still carry every game up to tip-off, so the means lose little.
+
+Mean models (families): `baseline` (the player's averages), `ridge` (linear,
+every feature), `glm` (Ridge for minutes, Poisson regression with a log
+link for the per-minute rates), `gbm` (LightGBM) and `blend` (the average
+of glm and gbm). The backtest picks the best family per market.
 
 Everything is conditional on playing; whether he plays comes from the
 availability reports (availability.py), and books usually void a prop when
@@ -41,7 +49,7 @@ from . import features as F
 
 COUNTS = ("points", "rebounds", "assists")
 MARKETS = ("minutes",) + COUNTS
-CALIBRATION_SPLIT = 0.8
+CALIBRATION_SPLIT = 0.85
 MIN_RATE_MINUTES = 3.0        # rows below this teach per-minute rates nothing
 MINUTE_BINS = (0, 8, 14, 19, 23, 27, 30, 33, 36, 99)
 MIN_BIN_ROWS = 300
@@ -147,9 +155,9 @@ class PropModel:
             self.size[s] = dists.fit_nb_size(late[f"y_{s}"].to_numpy()[ok], mu)
         raw = self._forecast(late)
         self.cal_minutes = dists.GridCalibration().fit(raw.minutes_q, late["y_minutes"].to_numpy())
-        self.cal = {s: dists.CdfCalibration().fit(np.cumsum(raw.pmf[s], axis=1), late[f"y_{s}"].to_numpy())
+        self.cal = {s: dists.CdfCalibration().fit(np.cumsum(raw.pmf[s], axis=1), late[f"y_{s}"].to_numpy(),
+                                                  late[f"{s}_l10"].to_numpy())
                     for s in COUNTS}
-        self.fit_means(d)
         return self
 
     def _stacked(self, market: str, pred: np.ndarray, x: pd.DataFrame) -> np.ndarray:
@@ -181,8 +189,11 @@ class PropModel:
         f = self._forecast(x)
         f.minutes_q = self.cal_minutes.grid(f.minutes_q)
         for s in COUNTS:
-            f.pmf[s] = self.cal[s].pmf(f.pmf[s])
+            f.pmf[s] = self.cal[s].pmf(f.pmf[s], x[f"{s}_l10"].to_numpy())
         return f
+
+    def describe_means(self) -> dict:
+        return {"family": self.family, **self.params()}
 
     def describe(self) -> dict:
         return {"family": self.family, "nb_size": self.size, "stack": self.stack, "minute_bins": MINUTE_BINS,
@@ -245,7 +256,81 @@ class Gbm(PropModel):
         return [(F.FEATURE_NAMES[i], float(gain[i] / gain.sum())) for i in order]
 
 
-FAMILIES = {"baseline": Baseline, "gbm": Gbm}
+def _linear_inputs():
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    return [SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True), StandardScaler()]
+
+
+class Ridge(PropModel):
+    """Linear regression with an L2 penalty on every feature (missing
+    values: the median plus a flag)."""
+    family = "ridge"
+    alpha = 10.0
+
+    def _fit(self, X, y, w=None):
+        from sklearn.linear_model import Ridge as R
+        from sklearn.pipeline import make_pipeline
+        m = make_pipeline(*_linear_inputs(), R(alpha=self.alpha))
+        return m.fit(X, y, ridge__sample_weight=w) if w is not None else m.fit(X, y)
+
+    def fit_means(self, d: pd.DataFrame) -> None:
+        X = d[F.FEATURE_NAMES]
+        self.m_model = self._fit(X, d["y_minutes"])
+        ok = d["y_minutes"] >= MIN_RATE_MINUTES
+        self.r_model = {s: self._fit_rate(X[ok], d.loc[ok, f"y_{s}"], d.loc[ok, "y_minutes"]) for s in COUNTS}
+
+    def _fit_rate(self, X, y, minutes):
+        return self._fit(X, y / minutes, minutes)
+
+    def minutes(self, x: pd.DataFrame) -> np.ndarray:
+        return np.clip(self.m_model.predict(x[F.FEATURE_NAMES]), 0, dists.MAX_MINUTES)
+
+    def rate(self, x: pd.DataFrame, stat: str) -> np.ndarray:
+        return np.clip(self.r_model[stat].predict(x[F.FEATURE_NAMES]), 0, None)
+
+    def params(self) -> dict:
+        return {"alpha": self.alpha}
+
+
+class Glm(Ridge):
+    """Ridge for minutes; Poisson regression (log link) for points,
+    rebounds and assists per minute, weighted by minutes, which is a
+    Poisson count model with minutes as exposure."""
+    family = "glm"
+    poisson_alpha = 1e-3
+
+    def _fit_rate(self, X, y, minutes):
+        from sklearn.linear_model import PoissonRegressor
+        from sklearn.pipeline import make_pipeline
+        m = make_pipeline(*_linear_inputs(), PoissonRegressor(alpha=self.poisson_alpha, max_iter=500))
+        return m.fit(X, y / minutes, poissonregressor__sample_weight=minutes)
+
+    def params(self) -> dict:
+        return {"minutes": "ridge", "ridge_alpha": self.alpha, "rates": "poisson", "poisson_alpha": self.poisson_alpha}
+
+
+class Blend(PropModel):
+    """The average of glm (principal) and gbm (complement)."""
+    family = "blend"
+
+    def fit_means(self, d: pd.DataFrame) -> None:
+        self.parts = [Glm(), Gbm()]
+        for p in self.parts:
+            p.fit_means(d)
+
+    def minutes(self, x: pd.DataFrame) -> np.ndarray:
+        return np.mean([p.minutes(x) for p in self.parts], axis=0)
+
+    def rate(self, x: pd.DataFrame, stat: str) -> np.ndarray:
+        return np.mean([p.rate(x, stat) for p in self.parts], axis=0)
+
+    def params(self) -> dict:
+        return {"parts": [p.describe_means() for p in self.parts]}
+
+
+FAMILIES = {"baseline": Baseline, "ridge": Ridge, "glm": Glm, "gbm": Gbm, "blend": Blend}
 
 
 def version(family: str) -> str:

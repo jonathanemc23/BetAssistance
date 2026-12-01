@@ -91,27 +91,60 @@ def crps_grid(minutes_q: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 
+# Where a threshold sits against the player's recent average, in standard
+# deviations of the forecast: calibration is fitted separately in each band.
+CAL_BANDS = (-1.5, -0.75, -0.25, 0.25, 0.75, 1.5)
+CAL_MIN_POINTS = 3000
+
+
 class CdfCalibration:
     """Recalibrates a forecast's cumulative probabilities: fitted where the
     outcomes are known, it maps each predicted P(X <= k) to how often
     X <= k actually happened (isotonic, so order is kept). It corrects the
     shape and level of the distribution, so P(Over) is calibrated at any
-    line, not only at one."""
+    line, not only at one.
 
-    def fit(self, cdf: np.ndarray, y: np.ndarray, max_rows: int = 8000, seed: int = 0) -> "CdfCalibration":
+    The mapping is fitted separately by where k sits against a reference
+    (the player's last-10 average), in bands of CAL_BANDS standard
+    deviations. Near the reference, where books put their lines, a model
+    that disagrees with the player's recent average was too sure of itself
+    (74% predicted, 66% observed); a band of its own corrects that without
+    touching the tails."""
+
+    def fit(self, cdf: np.ndarray, y: np.ndarray, ref: np.ndarray, max_rows: int = 20000,
+            seed: int = 0) -> "CdfCalibration":
         from sklearn.isotonic import IsotonicRegression
+        y, ref = np.asarray(y), np.asarray(ref, dtype=float)
         if len(y) > max_rows:
             i = np.random.default_rng(seed).choice(len(y), max_rows, replace=False)
-            cdf, y = cdf[i], np.asarray(y)[i]
+            cdf, y, ref = cdf[i], y[i], ref[i]
         k = np.arange(cdf.shape[1])
-        hit = (np.asarray(y)[:, None] <= k[None, :]).astype(float)
+        hit = (y[:, None] <= k[None, :]).astype(float)
+        band = self._bands(cdf, ref)
         keep = (cdf > 1e-4) & (cdf < 1 - 1e-4)
-        self.iso = IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(cdf[keep], hit[keep])
+        iso = lambda m: IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(cdf[m], hit[m])
+        self.all = iso(keep)
+        self.by_band = {b: iso(keep & (band == b)) for b in range(len(CAL_BANDS) + 1)
+                        if (keep & (band == b)).sum() >= CAL_MIN_POINTS}
         return self
 
-    def pmf(self, pmf: np.ndarray) -> np.ndarray:
+    @staticmethod
+    def _bands(cdf: np.ndarray, ref: np.ndarray) -> np.ndarray:
+        pmf = np.diff(cdf, axis=1, prepend=0.0)
+        k = np.arange(cdf.shape[1])
+        mean = pmf @ k
+        sd = np.sqrt(np.maximum(pmf @ k**2 - mean**2, 0.25))
+        ref = np.where(np.isnan(ref), mean, ref)
+        u = (k[None, :] + 0.5 - ref[:, None]) / sd[:, None]
+        return np.digitize(u, CAL_BANDS)
+
+    def pmf(self, pmf: np.ndarray, ref: np.ndarray) -> np.ndarray:
         cdf = np.cumsum(pmf, axis=1)
-        g = self.iso.predict(cdf.ravel()).reshape(cdf.shape)
+        band = self._bands(cdf, np.asarray(ref, dtype=float))
+        g = self.all.predict(cdf.ravel()).reshape(cdf.shape)
+        for b, iso in self.by_band.items():
+            m = band == b
+            g[m] = iso.predict(cdf[m])
         g = np.maximum.accumulate(g, axis=1)
         g[:, -1] = 1.0
         return np.diff(g, axis=1, prepend=0.0)

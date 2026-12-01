@@ -188,7 +188,7 @@ def test_a_backtest_is_stored_as_candidate_models_runs_and_metrics():
     games, pg, tg = league(seed=5)
     d = B.dataset(F.build(games, pg, tg), F.labels(pg))
     start, end = datetime(2025, 11, 1, 12, tzinfo=timezone.utc), datetime(2025, 12, 1, 12, tzinfo=timezone.utc)
-    res, models, trained_to = B.walk_forward(d, start, end)
+    res, models, trained_to = B.walk_forward(d, start, end, families=("baseline", "gbm"))
     with connect() as c:
         c.autocommit = True
         B.store(c, "bt-test", res, models, start, end, trained_to, NOW)

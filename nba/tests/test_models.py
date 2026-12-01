@@ -8,7 +8,7 @@ import pytest
 from nba_engine import backtest as B
 from nba_engine import dists
 from nba_engine import features as F
-from nba_engine.models import COUNTS, MARKETS, Baseline, Gbm
+from nba_engine.models import COUNTS, MARKETS, Baseline, Blend, Gbm, Glm, Ridge
 from test_features import league
 
 
@@ -53,8 +53,8 @@ def test_calibration_fixes_a_forecast_that_is_too_narrow():
     mu = rng.uniform(3, 20, 6000)
     y = rng.negative_binomial(3, 3 / (3 + mu))          # truth: size 3
     narrow = dists.nb_pmf(mu, 40.0, 80)                 # forecast: size 40
-    cal = dists.CdfCalibration().fit(np.cumsum(narrow, axis=1), y)
-    fixed = cal.pmf(narrow)
+    cal = dists.CdfCalibration().fit(np.cumsum(narrow, axis=1), y, mu)
+    fixed = cal.pmf(narrow, mu)
     assert np.allclose(fixed.sum(axis=1), 1) and (fixed >= 0).all()
     line = np.floor(mu) + 0.5
     over = (y > line).astype(float)
@@ -71,7 +71,7 @@ def data():
     return B.dataset(x, F.labels(pg))
 
 
-@pytest.mark.parametrize("cls", [Baseline, Gbm])
+@pytest.mark.parametrize("cls", [Baseline, Ridge, Glm, Gbm, Blend])
 def test_a_model_gives_whole_distributions(data, cls):
     train = data[data.season == 2025]
     test = data[(data.season == 2026) & (data.games_played >= 5)]
@@ -89,19 +89,21 @@ def test_a_model_gives_whole_distributions(data, cls):
 def test_walk_forward_trains_only_on_games_before_each_window(data):
     start = datetime(2025, 11, 1, 12, tzinfo=timezone.utc)
     end = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
-    res, models, last = B.walk_forward(data, start, end, step_days=20)
+    res, models, last = B.walk_forward(data, start, end, families=("baseline", "gbm"), step_days=20)
     assert set(res.model) == {"baseline", "gbm"} and set(res.market) == set(MARKETS)
     assert set(models) == {"baseline", "gbm"}
     # Each (game, player, market, model) is predicted once.
     assert not res.duplicated(["game_id", "player_id", "market", "model"]).any()
     m = B.metrics(res[(res.market == "points") & (res.model == "gbm")])
-    assert {"mae", "crps", "coverage_80", "brier", "log_loss", "ece", "push_predicted"} <= set(m)
+    assert {"mae", "crps", "coverage_80", "brier", "log_loss", "ece", "push_predicted", "gap_above_60"} <= set(m)
+    assert set(B.winners(res).values()) <= {"baseline", "gbm"}
     text = B.render(res, models, start, end)
     assert "### Points" in text and "nothing in this report says whether any bet is profitable" in text
 
 
 def test_the_comparison_interval_brackets_its_estimate(data):
     start = datetime(2025, 11, 1, 12, tzinfo=timezone.utc)
-    res, _, _ = B.walk_forward(data, start, datetime(2026, 1, 1, 12, tzinfo=timezone.utc), step_days=30)
+    res, _, _ = B.walk_forward(data, start, datetime(2026, 1, 1, 12, tzinfo=timezone.utc), families=("baseline", "gbm"),
+                               step_days=30)
     for metric, (v, lo, hi) in B.compare(res, "points", reps=100).items():
         assert lo <= v <= hi, metric
