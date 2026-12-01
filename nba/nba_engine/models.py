@@ -20,10 +20,10 @@ Three layers:
 
 The spread and calibration are fitted on games the means never saw: the
 means are trained on the first CALIBRATION_SPLIT of the training period,
-the rest calibrates them, and the means are *not* trained again on all of
-it: a model trained on more data is sharper than the one the calibration
-measured, and that made P(Over) overconfident above 60%. The features
-still carry every game up to tip-off, so the means lose little.
+the rest calibrates them, and then the means are trained again on all of
+it. (Not training again leaves the calibration measuring exactly the
+model it corrects, but on the full backtest it cost accuracy and still
+left P(Over) about 5 points too high above 60%; reports/stage-4.md.)
 
 Mean models (families): `baseline` (the player's averages), `ridge` (linear,
 every feature), `glm` (Ridge for minutes, Poisson regression with a log
@@ -49,7 +49,7 @@ from . import features as F
 
 COUNTS = ("points", "rebounds", "assists")
 MARKETS = ("minutes",) + COUNTS
-CALIBRATION_SPLIT = 0.85
+CALIBRATION_SPLIT = 0.8
 MIN_RATE_MINUTES = 3.0        # rows below this teach per-minute rates nothing
 MINUTE_BINS = (0, 8, 14, 19, 23, 27, 30, 33, 36, 99)
 MIN_BIN_ROWS = 300
@@ -163,6 +163,7 @@ class PropModel:
         self.cal = {s: dists.CdfCalibration().fit(np.cumsum(raw.pmf[s], axis=1), late[f"y_{s}"].to_numpy(),
                                                   late[f"{s}_l10"].to_numpy())
                     for s in COUNTS}
+        self.fit_means(d)
         return self
 
     def _stacked(self, market: str, pred: np.ndarray, x: pd.DataFrame) -> np.ndarray:

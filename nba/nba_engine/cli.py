@@ -155,7 +155,8 @@ def cmd_features(s: Settings, log, out: str | None) -> int:
     return 1 if leaks(x) else 0
 
 
-def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool) -> int:
+def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool,
+                 families: list[str] | None = None) -> int:
     if not _need_db(s, log):
         return 1
     from . import backtest as B
@@ -173,7 +174,7 @@ def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | 
     start = start or date(s.first_season, 10, 1)
     end = end or _today_eastern()
     t0, t1 = B.utc(start), B.utc(end)
-    res, models, trained_to = B.walk_forward(d, t0, t1, log=log)
+    res, models, trained_to = B.walk_forward(d, t0, t1, families=tuple(families or B.ALL_FAMILIES), log=log)
     print(B.render(res, models, t0, t1))
     if keep:
         with connect(s.database_url) as conn:
@@ -214,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--from", dest="start", type=date.fromisoformat)
     bt.add_argument("--to", dest="end", type=date.fromisoformat)
     bt.add_argument("--no-store", action="store_true", help="don't write models and metrics to the database")
+    bt.add_argument("--families", type=lambda v: v.split(","), help="comma-separated, e.g. baseline,gbm,blend")
     pr = sub.add_parser("predict")
     pr.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     args = ap.parse_args(argv)
@@ -234,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
     if args.cmd == "backtest":
-        return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store)
+        return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store, args.families)
     return cmd_fetch(s, log, args.date)
 
 
