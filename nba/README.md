@@ -29,9 +29,10 @@ is built.
 | `nba_engine/features.py` | Features for one player before one game (form, season, rest, opponent, pace), built only from games final before tip-off |
 | `nba_engine/feature_report.py` | The features report: coverage, the time check, and whether the features carry signal |
 | `nba_engine/dists.py` | Distributions: negative binomials mixed over a minutes grid, Over/Under/Push for a line, scores (CRPS), calibration |
-| `nba_engine/models.py` | The models: `baseline` (the player's own averages) and `gbm` (LightGBM on all features), with a shared spread, stacking and calibration |
+| `nba_engine/models.py` | The model families: `baseline` (the player's own averages), `ridge`, `glm` (Poisson regression), `gbm` (LightGBM) and `blend` (glm + gbm), with a shared spread, stacking and calibration |
+| `nba_engine/predict.py` | Daily predictions for the next games: rotation players, availability reports applied, stored insert-only in `nba.predictions` |
 | `nba_engine/backtest.py` | Walk-forward backtests by date: error, calibration, 10-90% coverage, Over/Under and Push, with intervals from a bootstrap by date |
-| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features`, `backtest` |
+| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features`, `backtest`, `predict` |
 | `tests/` | Unit tests, with real ESPN responses in `tests/fixtures/` |
 
 The database schema is `backend/src/main/resources/db/migration/V4__nba.sql`
@@ -52,7 +53,8 @@ python -m nba_engine backfill [--max-days 200]    # from NBA_FIRST_SEASON; resum
 python -m nba_engine backfill --from 2025-01-10 --to 2025-01-12 --force   # load some days again
 python -m nba_engine report
 python -m nba_engine features [--out features.csv.gz]   # build and check the features
-python -m nba_engine backtest [--from 2023-10-01] [--to D] [--no-store]   # walk-forward, both models
+python -m nba_engine backtest [--from 2023-10-01] [--to D] [--no-store]   # walk-forward, every family
+python -m nba_engine predict [--hours 36]                 # distributions for the next games
 ```
 
 Database tests (`tests/test_ingest.py`) run when `TEST_DATABASE_URL` points
@@ -117,10 +119,10 @@ the engine changes.
 | Stage | Status |
 | --- | --- |
 | 0. Package, settings, logs, ESPN provider, own ids, availability, schema `nba`, CI ([report](reports/stage-0.md)) | Done |
-| 1. Historical load and daily update, validation, import log ([report](reports/stage-1.md)) | In review |
-| 2. Features (windows, rates, rest, opponent) with time cut-off | |
-| 3. Minutes engine and backtest | |
-| 4. Points, rebounds, assists, distributions, Over/Under/Push | |
+| 1. Historical load and daily update, validation, import log ([report](reports/stage-1.md)) | Done |
+| 2. Features (windows, rates, rest, opponent) with time cut-off ([report](reports/stage-2.md)) | Done |
+| 3. Minutes, points, rebounds and assists as distributions, Over/Under/Push, walk-forward backtest ([report](reports/stage-3.md)) | Done |
+| 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | In review |
 | 5. Server endpoints `/api/nba/*` | |
 | 6. NBA Intelligence screens in the app | |
 | 7. Documentation and acceptance review | |

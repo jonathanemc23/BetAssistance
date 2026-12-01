@@ -9,8 +9,10 @@
   report            what the database holds, by season
   features          features for every stored player line, built only from
                     earlier games, and their report [--out file.csv.gz]
-  backtest          walk-forward backtest of the baseline and gbm models
+  backtest          walk-forward backtest of every model family
                     [--from D] [--to D] [--no-store]
+  predict           distributions for the games in the next hours [--hours 36],
+                    stored in nba.predictions
 """
 from __future__ import annotations
 
@@ -181,6 +183,17 @@ def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | 
     return 0
 
 
+def cmd_predict(s: Settings, log, run_id: str, hours: int) -> int:
+    if not _need_db(s, log):
+        return 1
+    from .db import connect
+    from .predict import run
+    with connect(s.database_url) as conn:
+        conn.autocommit = True
+        print(run(conn, datetime.now(timezone.utc), run_id, hours, log))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -201,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--from", dest="start", type=date.fromisoformat)
     bt.add_argument("--to", dest="end", type=date.fromisoformat)
     bt.add_argument("--no-store", action="store_true", help="don't write models and metrics to the database")
+    pr = sub.add_parser("predict")
+    pr.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     args = ap.parse_args(argv)
     s = Settings.from_env()
     log = setup(s.log_level)
@@ -216,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_report(s, log)
     if args.cmd == "features":
         return cmd_features(s, log, args.out)
+    if args.cmd == "predict":
+        return cmd_predict(s, log, run_id, args.hours)
     if args.cmd == "backtest":
         return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store)
     return cmd_fetch(s, log, args.date)

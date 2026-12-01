@@ -1,7 +1,8 @@
 name: NBA data
 
 # The NBA engine's data runs against the real database (DATABASE_URL secret):
-# every morning the daily update (yesterday's results and today's games);
+# every morning the daily update (yesterday's results and today's games)
+# and the predictions for today's games;
 # by hand, the historical load from 2022-23, which resumes where it stopped.
 # Only schema nba is written; the community tables and the bankroll (on the
 # phone) are never touched.
@@ -55,6 +56,9 @@ jobs:
       - name: Daily update
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine ingest
+      - name: Predictions for the next games
+        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        run: python -m nba_engine predict
       - name: Historical load
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill'
         env:

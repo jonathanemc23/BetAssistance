@@ -198,3 +198,35 @@ def test_a_backtest_is_stored_as_candidate_models_runs_and_metrics():
                      where run_id = 'bt-test-gbm' and market = 'points' and metric = 'crps_diff'""")[0]
     assert lo <= v <= hi
     assert q("select count(*) from nba.backtest_metrics where slice = 'all' and metric = 'mae'")[0][0] == 8
+
+
+def test_predictions_for_an_upcoming_game_are_stored_once_with_their_report():
+    from nba_engine.predict import run
+    load(FakeEspn())
+    tip = datetime(2025, 11, 22, 0, 30, tzinfo=timezone.utc)
+    now = datetime(2025, 11, 21, 15, tzinfo=timezone.utc)
+    with connect() as c:
+        c.autocommit = True
+        c.execute("""insert into nba.games (game_id, season, season_type, home_team_id, away_team_id, tipoff_at,
+                         status, source, fetched_at)
+                     values ('g_next', 2026, 'regular', 't_mem', 't_sac', %s, 'scheduled', 'test', %s)""", (tip, now))
+        sac = c.execute("select player_id from nba.player_games where team_id = 't_sac' and not did_not_play"
+                        " order by minutes desc limit 2").fetchall()
+        c.execute("""insert into nba.player_availability (player_id, game_id, status, source, reported_at)
+                     values (%s, 'g_next', 'out', 'manual', %s)""", (sac[0][0], now - timedelta(hours=1)))
+        c.execute("""insert into nba.player_availability (player_id, game_id, status, minutes_cap, source, reported_at)
+                     values (%s, 'g_next', 'restricted', 12, 'manual', %s)""", (sac[1][0], now - timedelta(hours=1)))
+        first = run(c, now, "pred-1")
+        again = run(c, now + timedelta(hours=1), "pred-2")
+    assert first["games"] == 1 and first["out"] == 1 and first["predictions"] == 4 * first["players"]
+    assert again["predictions"] == 0 and again["skipped"] == first["predictions"]
+    rows = q("select market, bool_and(predicted_at < g.tipoff_at and as_of < g.tipoff_at) from nba.predictions p"
+             " join nba.games g using (game_id) group by market")
+    assert sorted(rows) == [("assists", True), ("minutes", True), ("points", True), ("rebounds", True)]
+    assert q("select count(*) from nba.predictions where player_id = %s", sac[0][0])[0][0] == 0
+    p10, p90, rep = q("select p10, p90, availability_id from nba.predictions where player_id = %s and market = 'minutes'",
+                      sac[1][0])[0]
+    assert p90 <= 12 and rep is not None
+    import json
+    pmf = json.loads(q("select pmf_json from nba.predictions where market = 'points' limit 1")[0][0])
+    assert abs(sum(pmf["p"]) - 1) < 0.01

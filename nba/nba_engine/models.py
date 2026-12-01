@@ -99,6 +99,11 @@ class MinutesSpread:
         return np.sort(g, axis=1)
 
 
+def _cap(grid: np.ndarray, cap: np.ndarray) -> np.ndarray:
+    cap = np.asarray(cap, dtype=float)
+    return np.where(np.isnan(cap)[:, None], grid, np.minimum(grid, np.nan_to_num(cap, nan=np.inf)[:, None]))
+
+
 def _fit_stack(y, pred, l10) -> tuple[float, float, float]:
     """y ~ a + b * pred + c * last-10 average, least squares. Pulls a
     model's mean back toward the player's recent average as much as unseen
@@ -175,19 +180,25 @@ class PropModel:
             out[s] = self._stacked(s, self.rate(x, s) * m, x)
         return out
 
-    def _forecast(self, x: pd.DataFrame) -> Forecast:
+    def _forecast(self, x: pd.DataFrame, minutes_cap: np.ndarray | None = None) -> Forecast:
         means = self._means(x)
         g = self.spread.grid(means["minutes"])
         f = Forecast(g)
+        mix = g if minutes_cap is None else _cap(g, minutes_cap)
         for s in COUNTS:
             # The count's mean spread over the minutes grid: rate = mean / mean minutes.
             f.rate[s] = means[s] / np.maximum(means["minutes"], 1e-6)
-            f.pmf[s] = dists.mixed_pmf(f.rate[s], g, self.size[s], dists.K_MAX[s])
+            f.pmf[s] = dists.mixed_pmf(f.rate[s], mix, self.size[s], dists.K_MAX[s])
         return f
 
-    def predict(self, x: pd.DataFrame) -> Forecast:
-        f = self._forecast(x)
+    def predict(self, x: pd.DataFrame, minutes_cap: np.ndarray | None = None) -> Forecast:
+        """minutes_cap: most minutes expected, per row (NaN = none), from a
+        restricted player's availability report; it caps the minutes and,
+        through them, the counts."""
+        f = self._forecast(x, minutes_cap)
         f.minutes_q = self.cal_minutes.grid(f.minutes_q)
+        if minutes_cap is not None:
+            f.minutes_q = _cap(f.minutes_q, minutes_cap)
         for s in COUNTS:
             f.pmf[s] = self.cal[s].pmf(f.pmf[s], x[f"{s}_l10"].to_numpy())
         return f
