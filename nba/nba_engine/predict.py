@@ -35,7 +35,7 @@ from .models import COUNTS, FAMILIES, MARKETS, Forecast, code_hash, params_json,
 
 # The family used per market: the best in the walk-forward backtest
 # (lowest CRPS, reports/stage-4.md).
-PRODUCTION = {"minutes": "gbm", "points": "blend", "rebounds": "blend", "assists": "blend"}
+PRODUCTION = {"minutes": "blend", "points": "gbm", "rebounds": "blend", "assists": "gbm"}
 HORIZON_HOURS = 36
 ACTIVE_DAYS = 21
 MIN_MINUTES = 10.0     # rotation players only (recent weighted minutes): props exist for them
