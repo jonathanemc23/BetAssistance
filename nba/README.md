@@ -123,6 +123,6 @@ the engine changes.
 | 2. Features (windows, rates, rest, opponent) with time cut-off ([report](reports/stage-2.md)) | Done |
 | 3. Minutes, points, rebounds and assists as distributions, Over/Under/Push, walk-forward backtest ([report](reports/stage-3.md)) | Done |
 | 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | Done |
-| 5. Server endpoints `/api/nba/*`, read-only ([report](reports/stage-5.md)) | In review |
-| 6. NBA Intelligence screens in the app | |
+| 5. Server endpoints `/api/nba/*`, read-only ([report](reports/stage-5.md)) | Done |
+| 6. NBA Intelligence screens in the app ([report](reports/stage-6.md)) | In review |
 | 7. Documentation and acceptance review | |
