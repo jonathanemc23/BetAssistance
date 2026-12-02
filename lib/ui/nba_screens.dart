@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 
 import '../data/nba_api.dart';
 import '../l10n/l10n.dart';
@@ -53,8 +53,7 @@ class _Disclaimer extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Text(
-        tr('Probabilities checked on past games. There are no odds here, so they don\'t say whether a bet is worth it. '
-            'Nothing here places or logs a bet.'),
+        tr("Probabilities checked on past games. There are no odds here, so they don't say whether a bet is worth it. Nothing here places or logs a bet."),
         style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
       ),
     );
@@ -537,7 +536,7 @@ class _LineView extends StatelessWidget {
         Row(children: [
           cell(tr('Over {line}', {'line': _lineText(r.line)}), r.over),
           cell(tr('Under {line}', {'line': _lineText(r.line)}), r.under),
-          if (r.line == r.line.roundToDouble() && market != 'minutes') cell(trc('bet result', 'Push'), r.push),
+          if (r.line == r.line.roundToDouble() && market != 'minutes') cell(tr('Push'), r.push),
         ]),
         const SizedBox(height: 6),
         Text(
@@ -669,8 +668,7 @@ class NbaModelsPage extends StatelessWidget {
           final theme = Theme.of(context);
           return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
             Text(
-              tr('Each model was tested on past games it had never seen, retrained every 30 days with only the games '
-                  'before (a walk-forward backtest).'),
+              tr('Each model was tested on past games it had never seen, retrained every 30 days with only the games before (a walk-forward backtest).'),
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 12),
@@ -694,7 +692,11 @@ class _ModelCard extends StatelessWidget {
     final small = theme.textTheme.bodySmall;
     Widget row(String label, String value) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Row(children: [Expanded(child: Text(label, style: small)), Text(value, style: small)]),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(flex: 3, child: Text(label, style: small)),
+            const SizedBox(width: 8),
+            Flexible(flex: 2, child: Text(value, style: small, textAlign: TextAlign.end)),
+          ]),
         );
     final mae = m.metrics['mae'], cov = m.metrics['coverage_80'], gap = m.metrics['gap_above_60'];
     final vs = m.vsBaseline['crps_diff'];

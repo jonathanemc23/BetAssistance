@@ -1,18 +1,24 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import '../data/account.dart';
 import '../data/fixtures.dart';
+import '../data/nba_api.dart';
 import '../data/store.dart';
+import 'nba_screens.dart';
 import 'parlay_screens.dart';
 import 'pro_stake.dart';
 import 'themes.dart';
 
 /// Bet Tools tab: the parlay builder, with the NBA pro tip below it.
 class BetToolsScreen extends StatelessWidget {
-  const BetToolsScreen({super.key, required this.store, required this.api, this.today});
+  const BetToolsScreen({super.key, required this.store, required this.api, this.today, this.account});
   final BankStore store;
   final FixturesApi api;
   final DateTime? today;
+
+  /// NBA Intelligence reads the server as this account; hidden without one.
+  final AccountService? account;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +40,16 @@ class BetToolsScreen extends StatelessWidget {
             onTap: () => Navigator.of(context)
                 .push(MaterialPageRoute<void>(builder: (_) => ParlaysPage(store: store, api: api))),
           ),
+          if (account != null && account!.configured) ...[
+            const SizedBox(height: 12),
+            _ToolCard(
+              icon: Icons.sports_basketball_outlined,
+              title: tr('NBA Intelligence'),
+              text: tr('Minutes, points, rebounds and assists for the next games, as probabilities. Check any line.'),
+              onTap: () => Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => NbaGamesPage(api: NbaApi.of(account!)))),
+            ),
+          ],
           const SizedBox(height: 16),
           ProStakeSection(store: store, api: api, today: today),
         ]);

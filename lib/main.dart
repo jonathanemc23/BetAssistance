@@ -197,7 +197,7 @@ class _HomeShellState extends State<HomeShell> {
 
   void _openTools() => _push((_) => Scaffold(
         appBar: AppBar(title: Text(tr('Bet Tools'))),
-        body: BetToolsScreen(store: store, api: widget.fixtures, today: widget.today),
+        body: BetToolsScreen(store: store, api: widget.fixtures, today: widget.today, account: widget.account),
       ));
 
   Future<void> _openSettings() async {
