@@ -237,6 +237,8 @@ def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: 
         base = r.loc[st.index]
         print("\n\n" + M.render(base, t0, t1, "Same lines, model alone (for comparison)"))
         print("\n\n" + M.render(st, t0, t1, "Model that also reads the market"))
+        print("\n\nWhere the return of the model that reads the market comes from:\n")
+        print(M.diagnose(r, log=log))
     if keep:
         with connect(s.database_url) as conn:
             conn.autocommit = True

@@ -134,7 +134,10 @@ def stack_features(r: pd.DataFrame) -> pd.DataFrame:
     return f
 
 
-def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None) -> pd.DataFrame:
+BOOK_GAPS = ("book_line_gap", "book_chance_gap", "books")
+
+
+def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: tuple = ()) -> pd.DataFrame:
     """The same lines with the chances of a model that also reads the market.
 
     Walk-forward again: the lines of each window are predicted by a logistic regression
@@ -142,7 +145,7 @@ def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None) -> pd.D
     min_lines lines exist are left out. Returns the rows scored, with p_over, p_under,
     model_over and EV replaced by the stacked model's."""
     from sklearn.linear_model import LogisticRegression
-    feats = stack_features(r)
+    feats = stack_features(r).drop(columns=list(drop))
     out = []
     for w in sorted(r["window"].unique()):
         past = (r["window"] < w) & (r["result"] != 0)
@@ -160,6 +163,50 @@ def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None) -> pd.D
         if log:
             log.info("stacked window %s: trained on %d lines, %d predicted", pd.Timestamp(w).date(), past.sum(), len(g))
     return pd.concat(out) if out else r.iloc[0:0]
+
+
+def diagnose(r: pd.DataFrame, log=None) -> str:
+    """Where a stacked model's return comes from, before believing it.
+
+    Variants: without the book-against-book features; the market and those features only
+    (no model). And a rule with no model at all: bet the side a book's line leaves open
+    against the other books (Over where its line is lowest by 1+, Under where highest)."""
+    out = ["| variant | slice | lines | Brier diff | bets EV>5% | ROI | 95% interval |",
+           "| --- | --- | --- | --- | --- | --- | --- |"]
+
+    def row(name, st):
+        for sl, g in [("all", st), ("2026-27 (lines 2 min before tip)", st[st["season"] == 2027]),
+                      ("archive (before 2026-27)", st[st["season"] < 2027])]:
+            if g.empty:
+                continue
+            a, x = accuracy(g)["diff"], roi(bets(g, 0.05))
+            tail = f"{x['n']} | {_pct(x['roi'])} | {_pct(x['lo'])} to {_pct(x['hi'])}" if x["n"] else "0 | | "
+            out.append(f"| {name} | {sl} | {a[3]} | {a[0]:+.4f} | {tail} |")
+
+    model_only = ("market_lo", "model_lo", "mean_gap", "l10_gap")
+    row("all features", stacked(r))
+    row("no book-vs-book features", stacked(r, drop=BOOK_GAPS))
+    row("market + book-vs-book, no model", stacked(r, drop=tuple(c for c in model_only if c != "market_lo")))
+    # No model: the line that stands out from the other books'.
+    key = ["game_id", "player_id", "market"]
+    c = r.groupby(key)["line"].agg(["median", "size"])
+    x = r.join(c, on=key)
+    x = x[x["size"] >= 3]
+    gap = x["line"] - x["median"]
+    pick = x[gap.abs() >= 1].copy()
+    over = (gap[gap.abs() >= 1] < 0).to_numpy()
+    odds = np.where(over, pick["over_odds"], pick["under_odds"])
+    won = np.where(over, pick["result"] == 1, pick["result"] == -1)
+    pick["stake"] = 1.0
+    pick["profit"] = np.where(pick["result"] == 0, 0.0, np.where(won, odds - 1, -1.0))
+    out += ["", "Rule without a model: bet the line 1+ point away from the median of 3+ books:", "",
+            "| slice | bets | ROI | 95% interval |", "| --- | --- | --- | --- |"]
+    for sl, g in [("all", pick)] + [(f"book={b}", gg) for b, gg in pick.groupby("book")] \
+            + [(f"season={k}", gg) for k, gg in pick.groupby("season")]:
+        if len(g) >= 30:
+            v, lo, hi = _boot(g, "profit", "stake")
+            out.append(f"| {sl} | {len(g)} | {_pct(v)} | {_pct(lo)} to {_pct(hi)} |")
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- measures
