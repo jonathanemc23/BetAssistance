@@ -165,5 +165,5 @@ Phase 2, EV Engine:
 | --- | --- |
 | 1. Odds typed by hand: implied chance, margin, edge, EV per unit ([report](reports/ev-stage-1.md)) | Done |
 | 2. Bookmaker prop lines and odds loaded daily, PropLine ([report](reports/ev-stage-2.md)) | Done |
-| 3. Backtest against the market: does the model beat the odds offered ([report](reports/ev-stage-3.md)) | In review |
+| 3. Backtest against the market: does the model beat the odds offered ([report](reports/ev-stage-3.md)) | Done |
 | 4. Props with an edge on the screens, beside stage 3's evidence | |
