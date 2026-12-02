@@ -69,6 +69,7 @@ def test_getter_stops_on_a_not_found_and_after_its_retries():
 
 def test_expected_tables_match_the_migration():
     from pathlib import Path
-    sql = (Path(__file__).resolve().parents[2] / "backend/src/main/resources/db/migration/V4__nba.sql").read_text()
+    mig = Path(__file__).resolve().parents[2] / "backend/src/main/resources/db/migration"
+    sql = "".join(f.read_text() for f in sorted(mig.glob("V*__nba*.sql")))
     for t in EXPECTED_TABLES:
         assert f"create table nba.{t} (" in sql, t
