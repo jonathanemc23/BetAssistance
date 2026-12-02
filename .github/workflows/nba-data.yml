@@ -15,10 +15,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily, backfill, report, features or backtest'
+        description: 'daily, backfill, report, features, backtest, owls-import or market-backtest'
         default: backfill
         type: choice
-        options: [daily, backfill, report, features, backtest]
+        options: [daily, backfill, report, features, backtest, owls-import, market-backtest]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
@@ -102,8 +102,32 @@ jobs:
           [ -n "$FAMILIES" ] && args+=(--families "$FAMILIES")
           python -m nba_engine backtest "${args[@]}" | tee backtest.md
           { echo '## NBA backtest'; echo; cat backtest.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Historical closing lines (Owls Insight)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'owls-import'
+        env:
+          # The download links of the user's purchase, one per line (they carry a private token).
+          OWLS_URLS: ${{ secrets.OWLS_URLS }}
+        run: |
+          [ -n "$OWLS_URLS" ] || { echo "::error::secret OWLS_URLS is not set"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/owls"
+          printf '%s\n' "$OWLS_URLS" | tr -d '\r' | grep '^https://' > "$RUNNER_TEMP/owls-urls.txt"
+          (cd "$RUNNER_TEMP/owls" && xargs -n 1 -P 6 curl -sSfLOJ --retry 3 < "$RUNNER_TEMP/owls-urls.txt")
+          ls "$RUNNER_TEMP/owls" | wc -l
+          python -m nba_engine owls-import "$RUNNER_TEMP/owls"
+      - name: Backtest against the market
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'market-backtest'
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+        run: |
+          set -o pipefail
+          args=()
+          [ -n "$FROM" ] && args+=(--from "$FROM")
+          [ -n "$TO" ] && args+=(--to "$TO")
+          python -m nba_engine market-backtest "${args[@]}" | tee market.md
+          { echo '## NBA model against the market'; echo; cat market.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Report
-        if: always() && inputs.mode != 'features' && inputs.mode != 'backtest'
+        if: always() && inputs.mode != 'features' && inputs.mode != 'backtest' && inputs.mode != 'market-backtest'
         run: |
           python -m nba_engine report | tee report.md
           { echo '## NBA data'; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"

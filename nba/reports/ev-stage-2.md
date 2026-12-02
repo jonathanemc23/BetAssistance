@@ -42,6 +42,18 @@ Each run makes one call for the list of games and one per game, about 10 to
   teams. With two candidates or none, the player id stays null, the name
   is kept, and the run logs it, so it can be fixed later.
 
+## First real run (2026-12-02, 17:07 UTC)
+
+14 games offered, 11 matched to ours, 10,416 prices from the sportsbooks
+stored. The 3 games not matched are on 3 December (US time), which were not
+yet in our schedule at that moment; they match once the schedule has them.
+
+Almost no player matched, because the provider writes the team after the
+name ("Nikola Jokic (DEN)"). Fixed: the team tag is set aside, a short first
+name or an initial matches when only one player of the two teams fits
+("Cam Johnson" for Cameron Johnson), and each run fills the player id on rows
+stored before their name could be matched, so the first run's rows are kept.
+
 ## What it does not do yet
 
 Nothing on the screens uses these odds yet, and nothing compares them with

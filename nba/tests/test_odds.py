@@ -41,6 +41,7 @@ def test_names_and_teams_match_across_spellings():
     assert O.name_key("Luka Dončić") == O.name_key("Luka Doncic")
     assert O.name_key("Jaren Jackson Jr.") == O.name_key("Jaren Jackson")
     assert O.name_key("De'Aaron Fox") == O.name_key("DeAaron Fox")
+    assert O.name_key("Nikola Jokic (DEN)") == O.name_key("Nikola Jokić")
     assert O.nickname("LA Clippers") == O.nickname("Los Angeles Clippers") == "clippers"
 
 
@@ -52,3 +53,11 @@ def test_only_main_full_game_lines_from_sportsbooks():
     assert dk.source_player_id == "nba:1629029"
     # One side only: the other stays empty.
     assert q[("fanduel", "rebounds", 6.5)].under_price is None
+
+
+def test_a_short_first_name_matches_only_when_one_player_fits():
+    names = {"cameron johnson": ["p1"], "jalen johnson": ["p2"], "jalen williams": ["p3"], "jaylin williams": ["p4"]}
+    assert O.match_player(names, "Cam Johnson (DEN)") == "p1"
+    assert O.match_player(names, "C. Johnson") == "p1"
+    assert O.match_player(names, "J. Williams") is None  # two players fit
+    assert O.match_player(names, "Somebody Else") is None

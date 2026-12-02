@@ -266,7 +266,7 @@ def test_odds_are_stored_matched_and_only_when_they_change():
                 o = lambda who, side: {"name": side, "description": who, "point": 20.5, "price": self.price}
                 return {"bookmakers": [{"key": "draftkings", "markets": [
                     {"key": "player_points", "line_type": "main",
-                     "outcomes": [o(name.upper(), "Over"), o(name.upper(), "Under"),
+                     "outcomes": [o(name.upper() + " (MEM)", "Over"), o(name.upper() + " (MEM)", "Under"),
                                   o("Somebody Unknown", "Over")]}]}]}
 
         fake = Fake()
@@ -280,3 +280,55 @@ def test_odds_are_stored_matched_and_only_when_they_change():
              " where game_id = 'g_next' order by id")
     assert rows[0] == (True, "points", 20.5, O.decimal(-110)) and rows[1][0] is False
     assert rows[-1][3] == O.decimal(-125)
+    with connect() as c:  # a row stored before its name matched gets the id on a later run
+        c.autocommit = True
+        c.execute("update nba.odds_snapshots set player_id = null where game_id = 'g_next'")
+        O.run(c, fake, now + timedelta(hours=3), "odds-4")
+    assert q("select count(*) from nba.odds_snapshots where game_id = 'g_next' and player_id is not null")[0][0] == 2
+
+
+def test_owls_closing_lines_are_matched_to_our_games_and_box_score_players(tmp_path):
+    import pandas as pd
+    from nba_engine import owls
+    load(FakeEspn())
+    gid, tip, home, away = q("""select g.game_id, g.tipoff_at, h.name, a.name from nba.games g
+                                join nba.teams h on h.team_id = g.home_team_id join nba.teams a on a.team_id = g.away_team_id
+                                where g.status = 'final' order by g.game_id limit 1""")[0]
+    (name,) = q("""select p.name from nba.player_games pg join nba.players p using (player_id)
+                   where pg.game_id = %s and not did_not_play order by minutes desc limit 1""", gid)[0]
+    eid = f"nba:{away}@{home}-{tip:%Y%m%d}"
+    pd.DataFrame({"event_id": [eid], "event_date": [pd.Timestamp(tip.date())], "home_team": [home],
+                  "away_team": [away]}).to_parquet(tmp_path / "games__nba__2025-11.parquet")
+    row = dict(game_id=eid, player_name=name.upper(), player_key="x", prop_type="points", book="draftkings",
+               is_main=None, captured_at_utc=pd.NaT, quality_flags=[])
+    pd.DataFrame([{**row, "line": 20.5, "over_price": -110, "under_price": -110},
+                  {**row, "line": 25.5, "over_price": 150, "under_price": -190},   # an alternate rung
+                  {**row, "line": 15.5, "over_price": -400, "under_price": None},  # one side only
+                  {**row, "prop_type": "steals", "line": 1.5, "over_price": -110, "under_price": -110},
+                  {**row, "book": "kalshi", "line": 20.5, "over_price": -110, "under_price": -110},
+                  {**row, "player_name": "Somebody Else", "line": 9.5, "over_price": -110, "under_price": -110,
+                   "quality_flags": ["captured_after_start"]}]) \
+        .to_parquet(tmp_path / "player_props_closing__nba__2025-11.parquet")
+    with connect() as c:
+        c.autocommit = True
+        first = owls.run(c, tmp_path, "owls-1")
+        again = owls.run(c, tmp_path, "owls-2")
+    assert first["games"] == 1 and first["stored"] == 1 and first["unmatched_players"] == 0
+    assert again["stored"] == 0
+    rows = q("select game_id, player_id is not null, line, source, fetched_at from nba.odds_snapshots where source = 'owls'")
+    assert rows == [(gid, True, 20.5, "owls", tip)]
+
+
+def test_the_market_backtest_reads_the_last_line_before_tip_off():
+    from nba_engine import market as M
+    load(FakeEspn())
+    gid, tip = q("select game_id, tipoff_at from nba.games where status = 'final' order by game_id limit 1")[0]
+    (pid,) = q("select player_id from nba.player_games where game_id = %s limit 1", gid)[0]
+    with connect() as c:
+        c.autocommit = True
+        for line, at in ((20.5, tip - timedelta(hours=3)), (21.5, tip - timedelta(minutes=5)), (30.5, tip + timedelta(hours=1))):
+            c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
+                             over_price, under_price, source, source_event_id, fetched_at, run_id)
+                         values (%s, %s, 'x', 'points', 'draftkings', %s, 1.9, 1.9, 'test', 'e', %s, 'r')""", (gid, pid, line, at))
+        lines = M.closing_lines(c)
+    assert lines[["game_id", "line"]].values.tolist() == [[gid, 21.5]]
