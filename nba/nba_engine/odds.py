@@ -164,15 +164,17 @@ def roster(conn, game_id: str) -> dict[str, list[str]]:
     return out
 
 
-def store(conn, game_id: str, event_id, quotes: list[Quote], now: datetime, run_id: str) -> dict:
-    """Insert the quotes that differ from the latest stored row for the same (game, player, market, book)."""
-    names = roster(conn, game_id)
+def store(conn, game_id: str, event_id, quotes: list[Quote], now: datetime, run_id: str, source: str = SOURCE,
+          names: dict[str, list[str]] | None = None) -> dict:
+    """Insert the quotes that differ from the latest row stored from the same source for the same
+    (game, player, market, book). names: from roster() unless given."""
+    names = names if names is not None else roster(conn, game_id)
     last = {}
     for name, market, book, line, op, up in conn.execute(
             """select distinct on (player_name, market, bookmaker) player_name, market, bookmaker, line, over_price,
                       under_price
-               from nba.odds_snapshots where game_id = %s
-               order by player_name, market, bookmaker, fetched_at desc, id desc""", (game_id,)).fetchall():
+               from nba.odds_snapshots where game_id = %s and source = %s
+               order by player_name, market, bookmaker, fetched_at desc, id desc""", (game_id, source)).fetchall():
         last[(name, market, book)] = (line, op, up)
     rows, unmatched, pids = [], set(), {}
     for q in quotes:
@@ -183,7 +185,7 @@ def store(conn, game_id: str, event_id, quotes: list[Quote], now: datetime, run_
             unmatched.add(q.player_name)
         if last.get((q.player_name, q.market, q.bookmaker)) == (q.line, q.over_price, q.under_price):
             continue
-        rows.append((game_id, pid, q.player_name, q.market, q.bookmaker, q.line, q.over_price, q.under_price, SOURCE,
+        rows.append((game_id, pid, q.player_name, q.market, q.bookmaker, q.line, q.over_price, q.under_price, source,
                      str(event_id), q.source_player_id, now, run_id))
     with conn.cursor() as cur:
         # rows stored before the name could be matched get their id now

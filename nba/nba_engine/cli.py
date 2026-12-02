@@ -15,6 +15,10 @@
                     stored in nba.predictions
   odds              bookmakers' prop odds for the next games (PropLine,
                     PROPLINE_API_KEY), stored in nba.odds_snapshots
+  owls-import DIR   historical closing lines from an Owls Insight download
+                    (a folder of Parquet files), stored in nba.odds_snapshots
+  market-backtest   walk-forward backtest of the production models against
+                    the bookmakers' lines stored [--from D] [--to D] [--no-store]
 """
 from __future__ import annotations
 
@@ -186,6 +190,55 @@ def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | 
     return 0
 
 
+def cmd_owls_import(s: Settings, log, run_id: str, folder: str) -> int:
+    if not _need_db(s, log):
+        return 1
+    from pathlib import Path
+    from .db import connect
+    from .owls import run
+    with connect(s.database_url) as conn:
+        conn.autocommit = True
+        summary = run(conn, Path(folder), run_id)
+    log.info("owls %s", summary)
+    print(summary)
+    return 0 if summary["games"] else 1
+
+
+def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool) -> int:
+    if not _need_db(s, log):
+        return 1
+    from . import backtest as B
+    from . import features as F
+    from . import market as M
+    from .db import connect
+    from .feature_report import leaks
+    with connect(s.database_url) as conn:
+        lines = M.closing_lines(conn)
+        games, pg, tg = F.load(conn)
+    if lines.empty:
+        log.error("no bookmakers' lines stored: nothing to test")
+        return 1
+    x = F.build(games, pg, tg)
+    if leaks(x):
+        log.error("features use information from tip-off or later: not backtesting")
+        return 1
+    d = B.dataset(x, F.labels(pg))
+    start = start or date(s.first_season, 10, 1)
+    end = end or _today_eastern()
+    t0, t1 = B.utc(start), B.utc(end)
+    r = M.walk_forward(d, lines, t0, t1, log=log)
+    if r.empty:
+        log.error("no line matched a scored game")
+        return 1
+    print(M.render(r, t0, t1))
+    if keep:
+        with connect(s.database_url) as conn:
+            conn.autocommit = True
+            M.store(conn, run_id, r, t0, t1, datetime.now(timezone.utc))
+        log.info("stored as backtest run %s", run_id)
+    return 0
+
+
 def cmd_predict(s: Settings, log, run_id: str, hours: int) -> int:
     if not _need_db(s, log):
         return 1
@@ -242,6 +295,12 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--families", type=lambda v: v.split(","), help="comma-separated, e.g. baseline,gbm,blend")
     od = sub.add_parser("odds")
     od.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
+    ow = sub.add_parser("owls-import")
+    ow.add_argument("dir", help="folder with the downloaded Parquet files")
+    mb = sub.add_parser("market-backtest")
+    mb.add_argument("--from", dest="start", type=date.fromisoformat)
+    mb.add_argument("--to", dest="end", type=date.fromisoformat)
+    mb.add_argument("--no-store", action="store_true", help="don't write the metrics to the database")
     pr = sub.add_parser("predict")
     pr.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     args = ap.parse_args(argv)
@@ -263,6 +322,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_odds(s, log, run_id, args.hours)
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
+    if args.cmd == "owls-import":
+        return cmd_owls_import(s, log, run_id, args.dir)
+    if args.cmd == "market-backtest":
+        return cmd_market_backtest(s, log, run_id, args.start, args.end, not args.no_store)
     if args.cmd == "backtest":
         return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store, args.families)
     return cmd_fetch(s, log, args.date)

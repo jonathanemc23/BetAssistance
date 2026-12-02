@@ -32,11 +32,14 @@ is built.
 | `nba_engine/models.py` | The model families: `baseline` (the player's own averages), `ridge`, `glm` (Poisson regression), `gbm` (LightGBM) and `blend` (glm + gbm), with a shared spread, stacking and calibration |
 | `nba_engine/predict.py` | Daily predictions for the next games: rotation players, availability reports applied, stored insert-only in `nba.predictions` |
 | `nba_engine/backtest.py` | Walk-forward backtests by date: error, calibration, 10-90% coverage, Over/Under and Push, with intervals from a bootstrap by date |
-| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features`, `backtest`, `predict` |
+| `nba_engine/odds.py` | Bookmakers' prop odds for the next games from PropLine, snapshot insert-only in `nba.odds_snapshots` |
+| `nba_engine/owls.py` | Historical closing lines from an Owls Insight download (Parquet files), into `nba.odds_snapshots` |
+| `nba_engine/market.py` | Backtest against the market: the production models scored at the lines books offered, against the books' own chances, and the return of betting where the model's EV was positive |
+| `nba_engine/cli.py` | `python -m nba_engine check`, `fetch`, `ingest`, `backfill`, `report`, `features`, `backtest`, `predict`, `odds`, `owls-import`, `market-backtest` |
 | `tests/` | Unit tests, with real ESPN responses in `tests/fixtures/` |
 
 The database schema is `backend/src/main/resources/db/migration/V4__nba.sql`
-(and `V5__nba_raw_encoding.sql`), run by the server's Flyway on deploy. The
+(and `V5__nba_raw_encoding.sql`, `V6__nba_odds.sql`), run by the server's Flyway on deploy. The
 engine never creates tables.
 
 ## Running
@@ -55,6 +58,9 @@ python -m nba_engine report
 python -m nba_engine features [--out features.csv.gz]   # build and check the features
 python -m nba_engine backtest [--from 2023-10-01] [--to D] [--no-store]   # walk-forward, every family
 python -m nba_engine predict [--hours 36]                 # distributions for the next games
+python -m nba_engine odds [--hours 36]                    # bookmakers' odds (PROPLINE_API_KEY)
+python -m nba_engine owls-import path/to/owls-download    # historical closing lines
+python -m nba_engine market-backtest [--from D] [--to D] [--no-store]   # the model against those lines
 ```
 
 Database tests (`tests/test_ingest.py`) run when `TEST_DATABASE_URL` points
@@ -87,6 +93,9 @@ workflow). The daily run also keeps the free Supabase project from pausing.
 | Load past days again | Run workflow, mode `backfill`, with `from` and `to` |
 | What the database holds | Run workflow, mode `report` |
 | A player's availability | Insert a report (below); the next prediction run uses it |
+| Bookmakers' odds | Automatic with the daily run when the secret `PROPLINE_API_KEY` is set |
+| Historical closing lines (Owls) | Secret `OWLS_URLS` = the download links (urls.txt), then Run workflow, mode `owls-import`. Can be run again: unchanged lines are not stored twice |
+| Model against the market | Run workflow, mode `market-backtest` (after loading lines or changing a model) |
 
 Availability is entered by hand for now, insert-only (the newest report
 for a player and game stands):
@@ -154,7 +163,7 @@ Phase 2, EV Engine:
 
 | Stage | Status |
 | --- | --- |
-| 1. Odds typed by hand: implied chance, margin, edge, EV per unit ([report](reports/ev-stage-1.md)) | In review |
-| 2. Bookmaker prop lines and odds loaded daily, PropLine ([report](reports/ev-stage-2.md)) | In review |
-| 3. Backtest against the market: does the model beat the odds offered | |
+| 1. Odds typed by hand: implied chance, margin, edge, EV per unit ([report](reports/ev-stage-1.md)) | Done |
+| 2. Bookmaker prop lines and odds loaded daily, PropLine ([report](reports/ev-stage-2.md)) | Done |
+| 3. Backtest against the market: does the model beat the odds offered ([report](reports/ev-stage-3.md)) | In review |
 | 4. Props with an edge on the screens, beside stage 3's evidence | |
