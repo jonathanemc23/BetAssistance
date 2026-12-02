@@ -1,0 +1,758 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../data/nba_api.dart';
+import '../l10n/l10n.dart';
+
+/// NBA Intelligence: four read-only screens over the statistics engine.
+///
+/// 1. [NbaGamesPage]: upcoming games.
+/// 2. [NbaGamePage]: each team's players with their expected numbers.
+/// 3. [NbaPlayerPage]: one player's distributions, and Over/Under/Push for
+///    a line the user types.
+/// 4. [NbaModelsPage]: which model each market uses and how it did on past
+///    games.
+///
+/// Nothing here places, logs or settles a bet, and nothing touches the
+/// bankroll. These are probabilities checked on past games; there are no
+/// odds here, so they don't say whether a bet is worth it.
+
+String _marketName(String m) => switch (m) {
+      'minutes' => tr('Minutes'),
+      'points' => tr('Points'),
+      'rebounds' => tr('Rebounds'),
+      'assists' => tr('Assists'),
+      _ => m,
+    };
+
+String _pct(double p) => '${(p * 100).round()}%';
+
+String _num(double v, [int digits = 1]) => v.toStringAsFixed(digits);
+
+String _when(DateTime t) => DateFormat.MMMEd().add_jm().format(t.toLocal());
+
+String _family(String? f) => switch (f) {
+      'gbm' => 'LightGBM',
+      'blend' => tr('Poisson + LightGBM blend'),
+      'glm' => tr('Poisson regression'),
+      'ridge' => 'Ridge',
+      'baseline' => tr("Player's own averages"),
+      null => '-',
+      _ => f,
+    };
+
+/// The note every NBA screen carries.
+class _Disclaimer extends StatelessWidget {
+  const _Disclaimer();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Text(
+        tr('Probabilities checked on past games. There are no odds here, so they don\'t say whether a bet is worth it. '
+            'Nothing here places or logs a bet.'),
+        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+/// Loads [load] and shows [build] with it, or the error with a retry.
+class _Loader<T> extends StatefulWidget {
+  const _Loader({super.key, required this.load, required this.build});
+  final Future<T> Function() load;
+  final Widget Function(BuildContext, T, Future<void> Function()) build;
+
+  @override
+  State<_Loader<T>> createState() => _LoaderState<T>();
+}
+
+class _LoaderState<T> extends State<_Loader<T>> {
+  late Future<T> _future = widget.load();
+
+  Future<void> _reload() async {
+    final f = widget.load();
+    setState(() => _future = f);
+    try {
+      await f;
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<T>(
+        future: _future,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+          if (snap.hasError) {
+            final msg = snap.error is NbaError ? '${snap.error}' : tr("Couldn't load NBA predictions. Try again.");
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text(msg, textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  OutlinedButton(onPressed: _reload, child: Text(tr('Try again'))),
+                ]),
+              ),
+            );
+          }
+          return widget.build(context, snap.data as T, _reload);
+        },
+      );
+}
+
+// ---------------------------------------------------------------- 1. games
+
+class NbaGamesPage extends StatelessWidget {
+  const NbaGamesPage({super.key, required this.api});
+  final NbaApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('NBA Intelligence')), actions: [
+        IconButton(
+          tooltip: tr('How the models did'),
+          icon: const Icon(Icons.insights_outlined),
+          onPressed: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => NbaModelsPage(api: api))),
+        ),
+      ]),
+      body: _Loader<NbaGames>(
+        load: () => api.games(),
+        build: (context, data, reload) {
+          final theme = Theme.of(context);
+          return RefreshIndicator(
+            onRefresh: reload,
+            child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+              Text(tr('Minutes, points, rebounds and assists for the next games, as whole distributions.'),
+                  style: theme.textTheme.bodyMedium),
+              if (data.dataUpdatedAt != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(tr('Results up to {when}', {'when': _when(data.dataUpdatedAt!)}),
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                ),
+              const SizedBox(height: 12),
+              if (data.games.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 32),
+                  child: Text(tr('No NBA games in the next two days.'), textAlign: TextAlign.center),
+                ),
+              for (final g in data.games)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: ListTile(
+                    title: Text('${g.game.away.name} @ ${g.game.home.name}'),
+                    subtitle: Text([
+                      _when(g.game.tipoff),
+                      if (g.players == 0) tr('No predictions yet') else trn(g.players, '{n} player', '{n} players'),
+                    ].join(' · ')),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(builder: (_) => NbaGamePage(api: api, gameId: g.game.id))),
+                  ),
+                ),
+              const _Disclaimer(),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 2. one game
+
+class NbaGamePage extends StatelessWidget {
+  const NbaGamePage({super.key, required this.api, required this.gameId});
+  final NbaApi api;
+  final String gameId;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Loader<NbaGameDetail>(
+      load: () => api.game(gameId),
+      build: (context, d, reload) => DefaultTabController(
+        length: d.teams.length,
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text('${d.game.away.abbreviation} @ ${d.game.home.abbreviation}'),
+            bottom: TabBar(tabs: [for (final t in d.teams) Tab(text: t.team.name)]),
+          ),
+          body: TabBarView(children: [
+            for (final t in d.teams)
+              ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
+                Text(tr('Expected if he plays, with the range he lands in 8 times out of 10.'),
+                    style: Theme.of(context).textTheme.bodySmall),
+                const SizedBox(height: 8),
+                if (t.players.isEmpty) Text(tr('No predictions for this team yet.')),
+                for (final p in t.players) _PlayerTile(api: api, game: d.game, player: p),
+                const _Disclaimer(),
+              ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+String _availabilityText(NbaAvailability a) => switch (a.status) {
+      'out' => tr('Out'),
+      'questionable' => tr('Questionable'),
+      'restricted' => a.minutesCap == null
+          ? tr('Minutes limit')
+          : tr('Limited to {n} min', {'n': a.minutesCap!.round()}),
+      _ => tr('Available'),
+    };
+
+class _PlayerTile extends StatelessWidget {
+  const _PlayerTile({required this.api, required this.game, required this.player});
+  final NbaApi api;
+  final NbaGame game;
+  final NbaPlayerRow player;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final a = player.availability;
+    final out = a?.status == 'out';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: out
+            ? null
+            : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => NbaPlayerPage(api: api, gameId: game.id, playerId: player.id))),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                child: Text([player.name, if (player.position != null) player.position].join(' · '),
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+              ),
+              if (a != null && a.status != 'available')
+                Chip(
+                  label: Text(_availabilityText(a)),
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: out ? cs.errorContainer : cs.tertiaryContainer,
+                ),
+            ]),
+            if (!out && player.playProbability < 1)
+              Text(tr('Plays: {p}', {'p': _pct(player.playProbability)}), style: theme.textTheme.bodySmall),
+            if (out) Text(tr('Reported out: no prediction.'), style: theme.textTheme.bodySmall),
+            if (!out) ...[
+              const SizedBox(height: 6),
+              Row(children: [
+                for (final m in NbaApi.markets)
+                  if (player.markets[m] != null) Expanded(child: _Stat(market: m, s: player.markets[m]!)),
+              ]),
+            ],
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _Stat extends StatelessWidget {
+  const _Stat({required this.market, required this.s});
+  final String market;
+  final NbaSummary s;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(_marketName(market), style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+      Text(_num(s.mean), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+      if (s.p10 != null && s.p90 != null)
+        Text('${_num(s.p10!, 0)}–${_num(s.p90!, 0)}', style: theme.textTheme.bodySmall),
+    ]);
+  }
+}
+
+// ---------------------------------------------------------------- 3. one player
+
+class NbaPlayerPage extends StatelessWidget {
+  const NbaPlayerPage({super.key, required this.api, required this.gameId, required this.playerId});
+  final NbaApi api;
+  final String gameId, playerId;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Loader<NbaPlayerDetail>(
+      load: () => api.player(gameId, playerId),
+      build: (context, d, reload) => Scaffold(
+        appBar: AppBar(title: Text(d.name)),
+        body: _PlayerView(api: api, d: d),
+      ),
+    );
+  }
+}
+
+class _PlayerView extends StatefulWidget {
+  const _PlayerView({required this.api, required this.d});
+  final NbaApi api;
+  final NbaPlayerDetail d;
+
+  @override
+  State<_PlayerView> createState() => _PlayerViewState();
+}
+
+class _PlayerViewState extends State<_PlayerView> {
+  late String _market = widget.d.markets.containsKey('points') ? 'points' : widget.d.markets.keys.first;
+  final _line = TextEditingController();
+  NbaLineResult? _result;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _line.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    final v = double.tryParse(_line.text.trim().replaceAll(',', '.'));
+    if (v == null || v < 0 || v > 200) {
+      setState(() {
+        _error = tr('Enter a line such as 22.5.');
+        _result = null;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final r = await widget.api.line(widget.d.game.id, widget.d.id, _market, v);
+      if (mounted) setState(() => _result = r);
+    } on NbaError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final d = widget.d;
+    final f = d.markets[_market]!;
+    final g = d.game;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+      Text('${g.away.abbreviation} @ ${g.home.abbreviation} · ${_when(g.tipoff)}', style: theme.textTheme.bodyMedium),
+      if (d.availability != null && d.availability!.status != 'available')
+        Text([_availabilityText(d.availability!), if (d.availability!.note.isNotEmpty) d.availability!.note].join(' · '),
+            style: theme.textTheme.bodySmall),
+      const SizedBox(height: 12),
+      SegmentedButton<String>(
+        segments: [
+          for (final m in NbaApi.markets)
+            if (d.markets.containsKey(m)) ButtonSegment(value: m, label: Text(_marketName(m))),
+        ],
+        selected: {_market},
+        showSelectedIcon: false,
+        onSelectionChanged: (s) => setState(() {
+          _market = s.first;
+          _result = null;
+          _error = null;
+        }),
+      ),
+      const SizedBox(height: 16),
+      Row(children: [
+        _Big(label: tr('Expected'), value: _num(f.mean)),
+        _Big(label: tr('Median'), value: _num(f.median, _market == 'minutes' ? 1 : 0)),
+        if (f.p10 != null && f.p90 != null)
+          _Big(label: tr('8 in 10 between'), value: '${_num(f.p10!, 0)}–${_num(f.p90!, 0)}'),
+      ]),
+      const SizedBox(height: 4),
+      Text(
+        f.playProbability < 1
+            ? tr('If he plays. Chance he plays: {p}.', {'p': _pct(f.playProbability)})
+            : tr('If he plays.'),
+        style: theme.textTheme.bodySmall,
+      ),
+      const SizedBox(height: 12),
+      SizedBox(height: 140, child: _DistributionChart(f: f, line: _result?.line)),
+      const SizedBox(height: 16),
+      Text(tr('Check a line'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 8),
+      Row(children: [
+        Expanded(
+          child: TextField(
+            key: const Key('nba-line'),
+            controller: _line,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(labelText: tr('Line'), hintText: '22.5', border: const OutlineInputBorder()),
+            onSubmitted: (_) => _check(),
+          ),
+        ),
+        const SizedBox(width: 12),
+        FilledButton(onPressed: _busy ? null : _check, child: Text(tr('Check'))),
+      ]),
+      if (_error != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+        ),
+      if (_result != null) _LineView(r: _result!, market: _market),
+      const SizedBox(height: 20),
+      Text(tr('What the prediction is built on'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 4),
+      for (final e in f.features.entries)
+        if (e.value != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(children: [
+              Expanded(child: Text(_featureName(e.key), style: theme.textTheme.bodySmall)),
+              Text(_featureValue(e.key, e.value!), style: theme.textTheme.bodySmall),
+            ]),
+          ),
+      const SizedBox(height: 4),
+      Text(
+        [
+          tr('Model: {name}', {'name': _family(f.modelFamily)}),
+          if (f.trainedTo != null) tr('games up to {when}', {'when': DateFormat.yMMMd().format(f.trainedTo!.toLocal())}),
+          tr('data: {q}', {'q': _quality(f.dataQuality)}),
+        ].join(' · '),
+        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+      const SizedBox(height: 20),
+      Text(tr('Last games'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 4),
+      if (d.recent.isEmpty) Text(tr('No earlier games.'), style: theme.textTheme.bodySmall),
+      for (final l in d.recent)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [
+            SizedBox(width: 90, child: Text(DateFormat.MMMd().format(l.tipoff.toLocal()), style: theme.textTheme.bodySmall)),
+            SizedBox(width: 70, child: Text('${l.home ? 'vs' : '@'} ${l.opponent}', style: theme.textTheme.bodySmall)),
+            Expanded(
+              child: Text(
+                l.didNotPlay
+                    ? tr('Did not play')
+                    : tr('{min} min · {pts} pts · {reb} reb · {ast} ast', {
+                        'min': l.minutes?.round() ?? '-',
+                        'pts': l.points ?? '-',
+                        'reb': l.rebounds ?? '-',
+                        'ast': l.assists ?? '-',
+                      }),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ]),
+        ),
+      const _Disclaimer(),
+    ]);
+  }
+}
+
+String _quality(String? q) => switch (q) {
+      'high' => tr('plenty of games'),
+      'medium' => tr('some games'),
+      'low' => tr('few games'),
+      _ => '-',
+    };
+
+String _featureName(String k) {
+  final stat = k.split('_').first;
+  final s = switch (stat) {
+    'points' => tr('Points'),
+    'rebounds' => tr('Rebounds'),
+    'assists' => tr('Assists'),
+    'minutes' => tr('Minutes'),
+    _ => '',
+  };
+  if (k.endsWith('_l5')) return tr('{stat}, last 5 games', {'stat': s});
+  if (k.endsWith('_l10')) return tr('{stat}, last 10 games', {'stat': s});
+  if (k.endsWith('_season_blend')) return tr('{stat}, season (with last season early on)', {'stat': s});
+  if (k.endsWith('_per_min_l20')) return tr('{stat} per minute, last 20 games', {'stat': s});
+  if (k == 'minutes_ewm') return tr('Minutes, recent trend');
+  if (k == 'minutes_season') return tr('Minutes, season');
+  return switch (k) {
+    'opp_def_rel' => tr('Points the opponent allows (1 = league average)'),
+    'opp_reb_allowed_rel' => tr('Rebounds the opponent allows (1 = league average)'),
+    'opp_ast_allowed_rel' => tr('Assists the opponent allows (1 = league average)'),
+    'game_pace_rel' => tr('Expected pace (1 = league average)'),
+    'home' => tr('Home game'),
+    'starter_l10' => tr('Started, share of last 10'),
+    'rest_days' => tr('Days of rest'),
+    'back_to_back' => tr('Second game in two days'),
+    'missed_team_games' => tr('Team games missed lately'),
+    'games_played' => tr('Games behind the prediction'),
+    _ => k,
+  };
+}
+
+String _featureValue(String k, double v) => switch (k) {
+      'home' || 'back_to_back' => v >= 0.5 ? tr('Yes') : tr('No'),
+      'starter_l10' => _pct(v),
+      'rest_days' || 'missed_team_games' || 'games_played' => '${v.round()}',
+      _ => _num(v, v.abs() < 10 ? 2 : 1),
+    };
+
+class _Big extends StatelessWidget {
+  const _Big({required this.label, required this.value});
+  final String label, value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Expanded(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        Text(value, style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+      ]),
+    );
+  }
+}
+
+class _LineView extends StatelessWidget {
+  const _LineView({required this.r, required this.market});
+  final NbaLineResult r;
+  final String market;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    Widget cell(String label, double p) => Expanded(
+          child: Column(children: [
+            Text(label, style: theme.textTheme.labelMedium),
+            Text(_pct(p), style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+          ]),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          cell(tr('Over {line}', {'line': _lineText(r.line)}), r.over),
+          cell(tr('Under {line}', {'line': _lineText(r.line)}), r.under),
+          if (r.line == r.line.roundToDouble() && market != 'minutes') cell(trc('bet result', 'Push'), r.push),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+          r.playProbability < 1
+              ? tr('If he plays (chance he plays: {p}). Books usually void the bet if he doesn\'t.',
+                  {'p': _pct(r.playProbability)})
+              : tr('If he plays. Books usually void the bet if he doesn\'t.'),
+          style: theme.textTheme.bodySmall,
+        ),
+        if (r.backtest != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              tr('On past games, when the model said about {said} for Over, it happened {seen} of the time ({n} games).', {
+                'said': _pct(r.backtest!.predicted),
+                'seen': _pct(r.backtest!.observed),
+                'n': NumberFormat.decimalPattern().format(r.backtest!.n),
+              }),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        if (r.caution == 'over_above_60')
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: cs.tertiaryContainer, borderRadius: BorderRadius.circular(10)),
+            child: Text(
+              tr('Careful: on past games, Over chances above 60% came true about 2 to 3 points less often than stated.'),
+              style: theme.textTheme.bodySmall?.copyWith(color: cs.onTertiaryContainer),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+String _lineText(double l) => l == l.roundToDouble() ? '${l.round()}' : '$l';
+
+/// Bars for P(X = k) (points, rebounds, assists) or a histogram of the
+/// minutes quantiles; after a line is checked, Over bars in the primary
+/// color, Under bars muted.
+class _DistributionChart extends StatelessWidget {
+  const _DistributionChart({required this.f, this.line});
+  final NbaForecast f;
+  final double? line;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bars = <({double x, double p})>[];
+    double width = 1;
+    if (f.pmf.isNotEmpty) {
+      for (var i = 0; i < f.pmf.length; i++) {
+        bars.add((x: (f.pmfFrom + i).toDouble(), p: f.pmf[i]));
+      }
+    } else if (f.minutesQuantiles.isNotEmpty) {
+      width = 2;
+      final counts = <int, int>{};
+      for (final q in f.minutesQuantiles) {
+        counts.update((q / width).floor(), (c) => c + 1, ifAbsent: () => 1);
+      }
+      final keys = counts.keys.toList()..sort();
+      for (var b = keys.first; b <= keys.last; b++) {
+        bars.add((x: b * width, p: (counts[b] ?? 0) / f.minutesQuantiles.length));
+      }
+    }
+    return Semantics(
+      label: tr('Chart of how likely each result is'),
+      child: CustomPaint(
+        painter: _BarsPainter(bars: bars, width: width, line: line, over: cs.primary, under: cs.outlineVariant,
+            axis: cs.onSurfaceVariant),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+class _BarsPainter extends CustomPainter {
+  _BarsPainter({required this.bars, required this.width, required this.line, required this.over, required this.under,
+      required this.axis});
+  final List<({double x, double p})> bars;
+  final double width;
+  final double? line;
+  final Color over, under, axis;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (bars.isEmpty) return;
+    const labelH = 16.0;
+    final h = size.height - labelH;
+    final maxP = bars.map((b) => b.p).reduce(math.max);
+    final bw = size.width / bars.length;
+    final paint = Paint();
+    for (var i = 0; i < bars.length; i++) {
+      final b = bars[i];
+      final isOver = line == null || b.x > line! || (width > 1 && b.x + width > line! && b.x > line! - width / 2);
+      paint.color = line == null ? over.withValues(alpha: 0.75) : (isOver ? over : under);
+      final bh = maxP == 0 ? 0.0 : b.p / maxP * (h - 4);
+      canvas.drawRect(Rect.fromLTWH(i * bw + bw * 0.1, h - bh, bw * 0.8, bh), paint);
+    }
+    // A few labels along the bottom.
+    final step = math.max(1, (bars.length / 6).ceil());
+    for (var i = 0; i < bars.length; i += step) {
+      final tp = TextPainter(
+        text: TextSpan(text: '${bars[i].x.round()}', style: TextStyle(color: axis, fontSize: 10)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(i * bw + bw / 2 - tp.width / 2, h + 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BarsPainter old) => old.bars != bars || old.line != line || old.over != over;
+}
+
+// ---------------------------------------------------------------- 4. models
+
+class NbaModelsPage extends StatelessWidget {
+  const NbaModelsPage({super.key, required this.api});
+  final NbaApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('How the models did'))),
+      body: _Loader<List<NbaMarketModel>>(
+        load: api.models,
+        build: (context, models, reload) {
+          final theme = Theme.of(context);
+          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+            Text(
+              tr('Each model was tested on past games it had never seen, retrained every 30 days with only the games '
+                  'before (a walk-forward backtest).'),
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 12),
+            for (final m in models) _ModelCard(m: m),
+            const _Disclaimer(),
+          ]);
+        },
+      ),
+    );
+  }
+}
+
+class _ModelCard extends StatelessWidget {
+  const _ModelCard({required this.m});
+  final NbaMarketModel m;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final small = theme.textTheme.bodySmall;
+    Widget row(String label, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [Expanded(child: Text(label, style: small)), Text(value, style: small)]),
+        );
+    final mae = m.metrics['mae'], cov = m.metrics['coverage_80'], gap = m.metrics['gap_above_60'];
+    final vs = m.vsBaseline['crps_diff'];
+    final unit = m.market == 'minutes' ? tr('min') : _marketName(m.market).toLowerCase();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(_marketName(m.market), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          Text(tr('Model: {name}', {'name': _family(m.family)}), style: small),
+          const SizedBox(height: 8),
+          if (m.rows == 0)
+            Text(tr('No backtest stored for this model yet.'), style: small)
+          else ...[
+            if (m.from != null && m.to != null)
+              row(tr('Games tested'),
+                  tr('{n}, {from} to {to}', {'n': NumberFormat.decimalPattern().format(m.rows), 'from': m.from, 'to': m.to})),
+            if (mae != null) row(tr('Typical miss'), '${_num(mae, 2)} $unit'),
+            if (cov != null) row(tr('Results inside the 8-in-10 range'), _pct(cov)),
+            if (vs != null)
+              row(
+                tr('Better than the player\'s own averages'),
+                vs.high != null && vs.high! < 0 ? tr('Yes, clearly') : tr('Not clearly'),
+              ),
+            if (gap != null)
+              row(tr('Over chances above 60%: stated minus seen'), '${gap >= 0 ? '+' : ''}${_num(gap * 100, 1)} pts'),
+            if (m.calibration.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(tr('Chance of Over: said vs. happened'), style: theme.textTheme.labelLarge),
+              const SizedBox(height: 4),
+              for (final c in m.calibration)
+                if (c.n >= 50)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(children: [
+                      SizedBox(width: 44, child: Text(_pct(c.predicted), style: small)),
+                      Expanded(
+                        child: Stack(children: [
+                          Container(height: 10, color: cs.surfaceContainerHighest),
+                          FractionallySizedBox(
+                            widthFactor: c.observed.clamp(0, 1).toDouble(),
+                            child: Container(height: 10, color: cs.primary),
+                          ),
+                          Align(
+                            alignment: Alignment(c.predicted.clamp(0, 1).toDouble() * 2 - 1, 0),
+                            child: Container(width: 2, height: 14, color: cs.onSurface),
+                          ),
+                        ]),
+                      ),
+                      SizedBox(width: 44, child: Text(_pct(c.observed), textAlign: TextAlign.end, style: small)),
+                    ]),
+                  ),
+              Text(tr('Bar: how often Over happened. Mark: what the model said.'), style: small),
+            ],
+          ],
+        ]),
+      ),
+    );
+  }
+}
