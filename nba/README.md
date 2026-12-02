@@ -72,10 +72,33 @@ CI: `.github/workflows/nba.yml` runs the server migrations on a real
 Postgres, the tests, `check`, and a short live load (three days, loaded
 twice to show nothing changes the second time).
 
-Data runs: `.github/workflows/nba-data.yml` runs the daily update every
-morning at 11:00 UTC against the real database, and the historical load or
-the report when started by hand (Actions → NBA data → Run workflow). The
-daily run also keeps the free Supabase project from pausing.
+Data runs: `.github/workflows/nba-data.yml` runs the daily update and the
+predictions at 11:00 UTC and again at 22:00 UTC (before the evening games)
+against the real database, and the historical load, the report, the
+features or the backtest when started by hand (Actions → NBA data → Run
+workflow). The daily run also keeps the free Supabase project from pausing.
+
+## Operating
+
+| Task | How |
+| --- | --- |
+| Daily results and predictions | Automatic, 11:00 and 22:00 UTC. By hand: Run workflow, mode `daily` |
+| Backtest (after a model change) | Run workflow, mode `backtest`, families `baseline,gbm,blend` (about 30 minutes); then update `predict.PRODUCTION` to the winners if they changed |
+| Load past days again | Run workflow, mode `backfill`, with `from` and `to` |
+| What the database holds | Run workflow, mode `report` |
+| A player's availability | Insert a report (below); the next prediction run uses it |
+
+Availability is entered by hand for now, insert-only (the newest report
+for a player and game stands):
+
+```sql
+insert into nba.player_availability (player_id, game_id, status, minutes_cap, play_probability, note, source, reported_at)
+values ('p_xxxxxxxxxx', 'g_20261202_lal_bos', 'questionable', null, 0.6, 'ankle', 'manual', now());
+-- status: available, questionable (play_probability optional, default 0.5), out, restricted (minutes_cap)
+```
+
+Player and game ids: `select player_id, name from nba.players where name ilike '%james%'` and
+`select game_id, tipoff_at from nba.games where tipoff_at::date = current_date`.
 
 ## Data rules
 
@@ -124,5 +147,5 @@ the engine changes.
 | 3. Minutes, points, rebounds and assists as distributions, Over/Under/Push, walk-forward backtest ([report](reports/stage-3.md)) | Done |
 | 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | Done |
 | 5. Server endpoints `/api/nba/*`, read-only ([report](reports/stage-5.md)) | Done |
-| 6. NBA Intelligence screens in the app ([report](reports/stage-6.md)) | In review |
-| 7. Documentation and acceptance review | |
+| 6. NBA Intelligence screens in the app ([report](reports/stage-6.md)) | Done |
+| 7. Documentation and acceptance review ([report](reports/stage-7.md)) | In review |
