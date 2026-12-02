@@ -218,6 +218,9 @@ def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: 
     if lines.empty:
         log.error("no bookmakers' lines stored: nothing to test")
         return 1
+    lines, dropped = M.clean(lines)
+    log.info("%d lines left out: far from every other book's (data errors)", dropped)
+    print(f"{dropped} lines left out as data errors (far from every other book's line for the same prop).\n")
     x = F.build(games, pg, tg)
     if leaks(x):
         log.error("features use information from tip-off or later: not backtesting")

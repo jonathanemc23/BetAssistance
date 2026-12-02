@@ -40,7 +40,9 @@ SOURCE = "owls"
 MARKETS = {"points": "points", "rebounds": "rebounds", "assists": "assists"}
 BOOKS = {"draftkings", "fanduel", "caesars", "betmgm", "espnbet", "pinnacle", "bet365", "betrivers", "fanatics"}
 SKIP_FLAGS = {"captured_after_start", "fanduel_derived_wrong_event", "player_name_ambiguous_in_game",
-              "ambiguous_game_match", "no_game_match", "event_date_one_day_off", "event_id_shared_by_two_games"}
+              "ambiguous_game_match", "no_game_match", "event_date_one_day_off", "event_id_shared_by_two_games",
+              # the time of the quote can't be known, so it may have been taken after tip-off
+              "capture_clock_unknown"}
 
 
 def _read(folder: Path, dataset: str) -> pd.DataFrame:
@@ -76,21 +78,24 @@ def load_lines(folder: Path) -> pd.DataFrame:
     a = _read(folder, "player_props_closing")
     if not a.empty:
         a = a[a["game_id"].notna() & a["prop_type"].isin(MARKETS) & a["quality_flags"].map(_flags_ok)]
-        a = a.assign(market=a["prop_type"].map(MARKETS), captured=a["captured_at_utc"])
+        a = a.assign(market=a["prop_type"].map(MARKETS), captured=a["captured_at_utc"], structure=None)
         out.append(a)
     b = _read(folder, "props_closing_lines")
     if not b.empty:
         b = b[(b["capture_phase"] == "commence") & b["category"].isin(MARKETS) & b["quality_flags"].map(_flags_ok)]
         b = b.assign(game_id=b["event_id"], market=b["category"].map(MARKETS), captured=b["captured_at"],
-                     player_key=None)
+                     player_key=None, structure=b["market_structure"])
         out.append(b)
     if not out:
         return pd.DataFrame()
     cols = ["game_id", "player_name", "player_key", "market", "book", "line", "over_price", "under_price",
-            "is_main", "captured"]
+            "is_main", "captured", "structure"]
     rows = pd.concat([x[cols] for x in out], ignore_index=True)
     rows = rows[rows["book"].isin(BOOKS) & rows["player_name"].notna()]
     rows["line"] = rows["line"].astype(float)
+    # A whole-number line may be "N or more" (FanDuel recorded those at N until 2026-10-22): only
+    # half-point lines, or whole ones the source marks as over/under, have a known push rule.
+    rows = rows[(rows["line"] % 1 == 0.5) | rows["structure"].eq("over_under")]
     return main_rungs(rows)
 
 
@@ -134,11 +139,14 @@ def box_rosters(conn) -> dict[str, dict[str, list[str]]]:
 
 
 def run(conn, folder: Path, run_id: str) -> dict:
+    """Load the download. The lines from Owls already stored are replaced: they are derived from
+    the files, so a fixed reading of the same files gives the same table again."""
     folder = Path(folder)
     lines, owls_games = load_lines(folder), load_games(folder)
     summary = {"lines": len(lines), "games": 0, "stored": 0, "unmatched_games": 0, "unmatched_players": 0}
     if lines.empty:
         return summary
+    conn.execute("delete from nba.odds_snapshots where source = %s", (SOURCE,))
     ours = pd.DataFrame(conn.execute("select game_id, home_team_id, away_team_id, tipoff_at from nba.games").fetchall(),
                         columns=["game_id", "home_team_id", "away_team_id", "tipoff_at"])
     teams = dict(conn.execute("select team_id, name from nba.teams").fetchall())

@@ -55,6 +55,18 @@ def closing_lines(conn) -> pd.DataFrame:
                                        "source"])
 
 
+def clean(lines: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Leave out a book's line that is far from the others for the same prop: with 3 or more
+    books, more than 2 points and 25% away from their median. Those are data errors (Gobert at
+    20.5 points where four books had 10.5), not prices anyone could take."""
+    key = ["game_id", "player_id", "market"]
+    g = lines.groupby(key)["line"]
+    n, med = g.transform("size"), g.transform("median")
+    gap = (lines["line"] - med).abs()
+    bad = (n >= 3) & (gap > 2) & (gap > 0.25 * med.abs())
+    return lines[~bad].reset_index(drop=True), int(bad.sum())
+
+
 def score(test: pd.DataFrame, f, market: str, lines: pd.DataFrame) -> pd.DataFrame:
     """One row per line offered on a test row: model and market chances, the outcome, EV per side."""
     t = test.reset_index(drop=True)
@@ -199,7 +211,9 @@ def diagnose(r: pd.DataFrame, log=None) -> str:
     won = np.where(over, pick["result"] == 1, pick["result"] == -1)
     pick["stake"] = 1.0
     pick["profit"] = np.where(pick["result"] == 0, 0.0, np.where(won, odds - 1, -1.0))
-    out += ["", "Rule without a model: bet the line 1+ point away from the median of 3+ books:", "",
+    out += ["", "Rule without a model: bet the line 1+ point away from the median of 3+ books. With clean,",
+            "simultaneous lines this should lose about the margin; a large gain means the lines are not",
+            "what could have been bet (a data problem), or one book is slow to move.", "",
             "| slice | bets | ROI | 95% interval |", "| --- | --- | --- | --- |"]
     for sl, g in [("all", pick)] + [(f"book={b}", gg) for b, gg in pick.groupby("book")] \
             + [(f"season={k}", gg) for k, gg in pick.groupby("season")]:

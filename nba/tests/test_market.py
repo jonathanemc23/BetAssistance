@@ -86,3 +86,12 @@ def test_the_model_that_reads_the_market_learns_only_from_earlier_windows():
     # the model here is noise: the stacked model learns to follow the market, so it is about as good
     assert abs(a["diff"][0]) < 0.003
     assert np.allclose(st["p_over"] + st["p_under"], 1)
+
+
+def test_a_line_far_from_every_other_book_is_left_out_as_a_data_error():
+    l = pd.DataFrame({"game_id": "g", "player_id": "p", "market": "points", "book": list("abcde"),
+                      "line": [10.5, 10.5, 11.5, 20.5, 10.5]})
+    kept, dropped = M.clean(l)
+    assert dropped == 1 and kept["book"].tolist() == ["a", "b", "c", "e"]
+    two = l.iloc[:4:3]                              # with two books there is no majority to go by
+    assert M.clean(two)[1] == 0
