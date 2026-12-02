@@ -185,3 +185,19 @@ Settings: `DATABASE_URL` (JDBC), `DATABASE_USER`, `DATABASE_PASSWORD`,
 - Check the odds of challenge bets against an odds source on the server,
   instead of trusting the price the app sends.
 - Decide the house cut on bet sales (today the seller gets the full price).
+
+## NBA Intelligence (read-only)
+
+`nba/` (the Python engine) writes predictions, models and backtests to the
+`nba` schema; the server only reads them (`nba/NbaService`). Every
+distribution is "if he plays", with the chance that he plays beside it. No
+bets are placed or logged here, and nothing touches the bankroll. Details in
+`nba/reports/stage-5.md`.
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/nba/games?hours=48` | Games from 4 hours ago to `hours` ahead (1 to 168), with how many players are predicted |
+| `GET /api/nba/games/{gameId}` | Both teams' players, most minutes first: latest mean, median, p10, p90 per market, availability report; players reported out listed without numbers |
+| `GET /api/nba/games/{gameId}/players/{playerId}` | Whole distributions (points, rebounds, assists as P(X = k); minutes as 40 quantiles), the features behind them, the model, the last 10 games |
+| `GET /api/nba/games/{gameId}/players/{playerId}/line?market=points&line=22.5` | Over, Under and Push for a typed line (Push only on an integer line), P(plays), how often Over came true in the backtest at that probability, and `caution: over_above_60` when P(Over) is above 60% |
+| `GET /api/nba/models` | The production model per market and its walk-forward backtest: metrics, difference from the baseline with 95% interval, by season and role, calibration bins |

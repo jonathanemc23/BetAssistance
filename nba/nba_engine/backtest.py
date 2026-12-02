@@ -234,6 +234,11 @@ def store(conn, run_id: str, res: pd.DataFrame, models: dict[str, PropModel], st
                     for metric, v in metrics(g).items():
                         if metric != "n":
                             rows.append((rid, market, name, metric, v, None, None, len(g)))
+                # Calibration of P(Over): predicted against observed, by bin of the prediction.
+                b = np.minimum((rm["p_over"] * ECE_BINS).astype(int), ECE_BINS - 1)
+                for i, g in rm.groupby(b):
+                    rows.append((rid, market, f"p_over_bin={i}", "predicted", float(g["p_over"].mean()), None, None, len(g)))
+                    rows.append((rid, market, f"p_over_bin={i}", "observed", float(g["over"].mean()), None, None, len(g)))
                 if fam != "baseline" and "baseline" in models:
                     for metric, (v, lo, hi) in compare(res, market, fam, "baseline").items():
                         rows.append((rid, market, "vs_baseline", f"{metric}_diff", v, lo, hi, len(rm)))
