@@ -31,6 +31,9 @@ on:
       families:
         description: 'Backtest: model families, comma-separated (empty = all)'
         required: false
+      exclude_books:
+        description: 'Market backtest: books to leave out, comma-separated (empty = none)'
+        required: false
 
 permissions:
   contents: read
@@ -119,11 +122,13 @@ jobs:
         env:
           FROM: ${{ inputs.from }}
           TO: ${{ inputs.to }}
+          EXCLUDE: ${{ inputs.exclude_books }}
         run: |
           set -o pipefail
           args=()
           [ -n "$FROM" ] && args+=(--from "$FROM")
           [ -n "$TO" ] && args+=(--to "$TO")
+          [ -n "$EXCLUDE" ] && args+=(--exclude-books "$EXCLUDE")
           python -m nba_engine market-backtest "${args[@]}" | tee market.md
           { echo '## NBA model against the market'; echo; cat market.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Report

@@ -204,7 +204,8 @@ def cmd_owls_import(s: Settings, log, run_id: str, folder: str) -> int:
     return 0 if summary["games"] else 1
 
 
-def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool) -> int:
+def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: date | None, keep: bool,
+                        exclude: list[str] | None = None) -> int:
     if not _need_db(s, log):
         return 1
     from . import backtest as B
@@ -218,6 +219,9 @@ def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: 
     if lines.empty:
         log.error("no bookmakers' lines stored: nothing to test")
         return 1
+    if exclude:
+        lines = lines[~lines["book"].isin(exclude)].reset_index(drop=True)
+        print(f"Books left out: {', '.join(exclude)}.\n")
     lines, dropped = M.clean(lines)
     log.info("%d lines left out: far from every other book's (data errors)", dropped)
     print(f"{dropped} lines left out as data errors (far from every other book's line for the same prop).\n")
@@ -314,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     mb.add_argument("--from", dest="start", type=date.fromisoformat)
     mb.add_argument("--to", dest="end", type=date.fromisoformat)
     mb.add_argument("--no-store", action="store_true", help="don't write the metrics to the database")
+    mb.add_argument("--exclude-books", type=lambda v: v.split(","), help="comma-separated, e.g. betmgm")
     pr = sub.add_parser("predict")
     pr.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     args = ap.parse_args(argv)
@@ -338,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "owls-import":
         return cmd_owls_import(s, log, run_id, args.dir)
     if args.cmd == "market-backtest":
-        return cmd_market_backtest(s, log, run_id, args.start, args.end, not args.no_store)
+        return cmd_market_backtest(s, log, run_id, args.start, args.end, not args.no_store, args.exclude_books)
     if args.cmd == "backtest":
         return cmd_backtest(s, log, run_id, args.start, args.end, not args.no_store, args.families)
     return cmd_fetch(s, log, args.date)
