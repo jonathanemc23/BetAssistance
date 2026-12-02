@@ -131,3 +131,42 @@ Add the repository secret `OWLS_URLS` with the content of urls.txt (the
 download links, which carry a private token), then Actions > NBA data >
 Run workflow, mode `owls-import`, and then mode `market-backtest` for the
 result on every season.
+
+## The model that also reads the market
+
+A logistic regression on top of the model, walk-forward over the lines
+(trained only on lines of earlier windows): the market's chance, the
+model's chance, the model's mean and the player's last-10 average against
+the line, and this book's line and chance against the other books'.
+
+First run: +14.5% per unit at EV above 5%. Too good, and it was bad data:
+- A rule with no model ("bet the line 1+ point away from the other books'")
+  made +21.7%, +42% at BetMGM. BetMGM's 2026-27 lines include impossible
+  values (Rudy Gobert at 20.5 points where four books had 10.5; Stephon
+  Castle at 1.5 where the rest had 17.5); its outlier lines "won" 83%.
+- Captures from March and April 2026 with no reliable clock may have been
+  taken after tip-off.
+
+Fixes: the import skips rows whose quote time can't be known and whole-number
+lines with no known push rule; the backtest leaves out a line more than 2
+points and 25% from the median of 3+ books (9,608 lines), and prints the
+no-model rule as a check (it should lose about the margin).
+
+Clean run, BetMGM left out (147,729 lines; the no-model rule now loses
+-3.2%, as it should):
+
+| | lines or bets | Brier (market 0.2471) or ROI (95%) |
+| --- | --- | --- |
+| Accuracy | 147,729 lines | 0.2466, difference -0.0004 (-0.0006 to -0.0002) |
+| EV above 0% | 19,367 bets | +1.0% (-0.7% to +2.6%) |
+| EV above 5% | 1,575 bets | +5.3% (+0.5% to +10.4%) |
+| EV above 5%, 2026-27 only (lines two minutes before tip-off) | 738 bets | -1.1% (-7.2% to +4.8%) |
+| EV above 5%, archive (2023-24 to 2025-26) | 837 bets | +10.9% (+3.8% to +18.6%) |
+
+Reading: reading the market makes the model as accurate as the market and a
+little better (the interval of the Brier difference stays below zero), which
+the model alone was not. Its bets above 5% EV are few (about 1.5 a day) and
+come out positive overall, but not on the cleanest, best-timed lines
+(2026-27), and the archive's quote times are unknown. A possible small edge,
+not a demonstrated one: it has to be followed forward with our own daily
+odds before any claim.
