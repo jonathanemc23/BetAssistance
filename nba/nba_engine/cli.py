@@ -231,11 +231,19 @@ def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: 
         log.error("no line matched a scored game")
         return 1
     print(M.render(r, t0, t1))
+    # The model that also reads the market, on the same lines (walk-forward over the lines).
+    st = M.stacked(r, log=log)
+    if len(st):
+        base = r.loc[st.index]
+        print("\n\n" + M.render(base, t0, t1, "Same lines, model alone (for comparison)"))
+        print("\n\n" + M.render(st, t0, t1, "Model that also reads the market"))
     if keep:
         with connect(s.database_url) as conn:
             conn.autocommit = True
             M.store(conn, run_id, r, t0, t1, datetime.now(timezone.utc))
-        log.info("stored as backtest run %s", run_id)
+            if len(st):
+                M.store(conn, f"{run_id}-stacked", st, t0, t1, datetime.now(timezone.utc), name="market-stacked")
+        log.info("stored as backtest runs %s and %s-stacked", run_id, run_id)
     return 0
 
 
