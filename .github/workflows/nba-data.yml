@@ -65,6 +65,11 @@ jobs:
       - name: Predictions for the next games
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine predict
+      - name: Bookmakers' odds for the next games
+        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: python -m nba_engine odds
       - name: Historical load
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill'
         env:

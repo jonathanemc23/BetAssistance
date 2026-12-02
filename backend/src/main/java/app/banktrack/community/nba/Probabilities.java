@@ -36,4 +36,27 @@ public final class Probabilities {
         double over = (double) above / quantiles.length;
         return new Split(over, 1 - over, 0);
     }
+
+    /**
+     * What decimal odds say against the model, for one side. EV is per 1 unit staked and "if he plays": books
+     * void a prop when the player doesn't play, which returns the stake. A push returns the stake too.
+     *
+     * @param win the model's chance this side wins
+     * @param lose the model's chance this side loses (the other side, not a push)
+     * @param odds decimal odds for this side
+     * @param fair this side's chance with the bookmaker's margin taken out (both sides' odds known), else null
+     */
+    public record Side(double odds, double implied, Double fair, double edge, double ev) {}
+
+    public static Side side(double win, double lose, double odds, Double fair) {
+        if (!(odds > 1)) throw new IllegalArgumentException("odds must be above 1");
+        double implied = 1 / odds;
+        double edge = win - (fair != null ? fair : implied);
+        return new Side(odds, implied, fair, edge, win * (odds - 1) - lose);
+    }
+
+    /** The bookmaker's margin from both sides' decimal odds: 1/over + 1/under - 1. */
+    public static double margin(double overOdds, double underOdds) {
+        return 1 / overOdds + 1 / underOdds - 1;
+    }
 }

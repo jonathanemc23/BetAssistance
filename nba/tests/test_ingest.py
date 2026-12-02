@@ -237,3 +237,46 @@ def test_predictions_for_an_upcoming_game_are_stored_once_with_their_report():
     assert abs(sum(pmf["p"]) - 1) < 0.01
     assert sorted(q("select name, status from nba.models")) == [(m, "production") for m in
                                                                 ("assists", "minutes", "points", "rebounds")]
+
+
+def test_odds_are_stored_matched_and_only_when_they_change():
+    from nba_engine import odds as O
+    load(FakeEspn())
+    tip = datetime(2025, 11, 22, 0, 30, tzinfo=timezone.utc)
+    now = datetime(2025, 11, 21, 15, tzinfo=timezone.utc)
+    with connect() as c:
+        c.autocommit = True
+        c.execute("""insert into nba.games (game_id, season, season_type, home_team_id, away_team_id, tipoff_at,
+                         status, source, fetched_at)
+                     values ('g_next', 2026, 'regular', 't_mem', 't_sac', %s, 'scheduled', 'test', %s)""", (tip, now))
+        (name,) = c.execute("select p.name from nba.player_games pg join nba.players p using (player_id)"
+                            " where pg.team_id = 't_mem' and not did_not_play order by minutes desc limit 1").fetchone()
+        teams = dict(c.execute("select team_id, name from nba.teams where team_id in ('t_mem', 't_sac')").fetchall())
+
+        class Fake:
+            price = -110
+
+            def events(self):
+                return [{"id": 77, "home_team": teams["t_mem"], "away_team": "Sacramento " + teams["t_sac"].split()[-1],
+                         "commence_time": "2025-11-22T00:40:00Z"},
+                        {"id": 78, "home_team": "Nowhere Ghosts", "away_team": teams["t_mem"],
+                         "commence_time": "2025-11-22T01:00:00Z"}]
+
+            def event_odds(self, event_id):
+                o = lambda who, side: {"name": side, "description": who, "point": 20.5, "price": self.price}
+                return {"bookmakers": [{"key": "draftkings", "markets": [
+                    {"key": "player_points", "line_type": "main",
+                     "outcomes": [o(name.upper(), "Over"), o(name.upper(), "Under"),
+                                  o("Somebody Unknown", "Over")]}]}]}
+
+        fake = Fake()
+        first = O.run(c, fake, now, "odds-1")
+        again = O.run(c, fake, now + timedelta(hours=1), "odds-2")
+        fake.price = -125
+        moved = O.run(c, fake, now + timedelta(hours=2), "odds-3")
+    assert first["games"] == 1 and first["unmatched_events"] == 1 and first["stored"] == 2
+    assert again["stored"] == 0 and moved["stored"] == 2
+    rows = q("select player_id is not null, market, line, over_price from nba.odds_snapshots"
+             " where game_id = 'g_next' order by id")
+    assert rows[0] == (True, "points", 20.5, O.decimal(-110)) and rows[1][0] is False
+    assert rows[-1][3] == O.decimal(-125)

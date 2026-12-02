@@ -13,6 +13,8 @@
                     [--from D] [--to D] [--no-store]
   predict           distributions for the games in the next hours [--hours 36],
                     stored in nba.predictions
+  odds              bookmakers' prop odds for the next games (PropLine,
+                    PROPLINE_API_KEY), stored in nba.odds_snapshots
 """
 from __future__ import annotations
 
@@ -195,6 +197,28 @@ def cmd_predict(s: Settings, log, run_id: str, hours: int) -> int:
     return 0
 
 
+def cmd_odds(s: Settings, log, run_id: str, hours: int) -> int:
+    """Snapshot bookmakers' prop odds for the next games (PropLine; needs PROPLINE_API_KEY)."""
+    import os
+    key = os.environ.get("PROPLINE_API_KEY")
+    if not key:
+        log.warning("PROPLINE_API_KEY not set: no odds loaded")
+        return 0
+    if not _need_db(s, log):
+        return 1
+    from .db import connect
+    from .http import PoliteGetter
+    from .odds import PropLine, run
+    get = PoliteGetter(pause=s.request_pause, timeout=s.request_timeout, retries=2)
+    get.session.headers["X-API-Key"] = key
+    with connect(s.database_url) as conn:
+        conn.autocommit = True
+        summary = run(conn, PropLine(get), datetime.now(timezone.utc), run_id, hours)
+    log.info("odds %s", summary)
+    print(summary)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -216,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--to", dest="end", type=date.fromisoformat)
     bt.add_argument("--no-store", action="store_true", help="don't write models and metrics to the database")
     bt.add_argument("--families", type=lambda v: v.split(","), help="comma-separated, e.g. baseline,gbm,blend")
+    od = sub.add_parser("odds")
+    od.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     pr = sub.add_parser("predict")
     pr.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     args = ap.parse_args(argv)
@@ -233,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_report(s, log)
     if args.cmd == "features":
         return cmd_features(s, log, args.out)
+    if args.cmd == "odds":
+        return cmd_odds(s, log, run_id, args.hours)
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
     if args.cmd == "backtest":
