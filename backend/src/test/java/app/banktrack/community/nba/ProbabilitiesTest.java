@@ -40,4 +40,18 @@ class ProbabilitiesTest {
         assertEquals(0.5, s.over(), 1e-9);
         assertEquals(0, s.push(), 1e-9);
     }
+
+    @Test
+    void evIsWhatOneUnitEarnsOnAverageIfHePlays() {
+        // 70% to win at 1.90: 0.7 * 0.9 - 0.3 = +0.33.
+        var s = Probabilities.side(0.7, 0.3, 1.90, null);
+        assertEquals(0.33, s.ev(), 1e-9);
+        assertEquals(1 / 1.90, s.implied(), 1e-9);
+        assertEquals(0.7 - 1 / 1.90, s.edge(), 1e-9);
+        // A push returns the stake: 30% win, 30% lose, 40% push at 2.00 is worth exactly 0.
+        assertEquals(0, Probabilities.side(0.3, 0.3, 2.0, null).ev(), 1e-9);
+        // 1.90 / 1.90: about a 5.3% margin; with it taken out each side is 50%.
+        assertEquals(2 / 1.90 - 1, Probabilities.margin(1.90, 1.90), 1e-9);
+        assertEquals(0.2, Probabilities.side(0.7, 0.3, 1.90, 0.5).edge(), 1e-9);
+    }
 }

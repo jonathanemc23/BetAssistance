@@ -125,6 +125,13 @@ MockClient server({bool signedOut = false}) => MockClient((req) async {
           'modelVersion': 'gbm-f1-x',
           'backtest': {'predictedOver': 0.72, 'observedOver': 0.69, 'n': 1500},
           'caution': line < 22 ? 'over_above_60' : null,
+          'pricing': req.url.queryParameters['overOdds'] == null
+              ? null
+              : {
+                  'over': {'odds': 1.9, 'implied': 0.5263, 'fair': 0.5, 'edge': 0.2, 'ev': 0.33, 'evBacktest': 0.311},
+                  'under': {'odds': 1.9, 'implied': 0.5263, 'fair': 0.5, 'edge': -0.2, 'ev': -0.43, 'evBacktest': null},
+                  'margin': 0.0526,
+                },
         };
       } else if (p == '/api/nba/models') {
         body = {
@@ -231,6 +238,24 @@ void main() {
     expect(find.text('Push'), findsOneWidget);
     expect(find.text('40%'), findsOneWidget);
     expect(find.textContaining('Careful'), findsNothing);
+    // Typed odds: what they imply and the EV, with the caveat.
+    await tester.enterText(find.byKey(const Key('nba-line')), '21.5');
+    await tester.enterText(find.byKey(const Key('nba-over-odds')), '1,90');
+    await tester.enterText(find.byKey(const Key('nba-under-odds')), '1.90');
+    await tester.tap(find.text('Check'));
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters['overOdds'], '1.9');
+    expect(find.text('EV per 1 unit: +0.33'), findsOneWidget);
+    expect(find.text('EV per 1 unit: -0.43'), findsOneWidget);
+    expect(find.text('Edge: +20.0 pts'), findsOneWidget);
+    expect(find.text('With past results: +0.31'), findsOneWidget);
+    expect(find.textContaining('Not a recommendation'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('nba-over-odds')), '0.8');
+    await tester.tap(find.text('Check'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter decimal odds such as 1.90.'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('nba-over-odds')), '');
+    await tester.enterText(find.byKey(const Key('nba-under-odds')), '');
     // A line that isn't a number is refused before any call.
     await tester.enterText(find.byKey(const Key('nba-line')), 'abc');
     await tester.tap(find.text('Check'));
@@ -266,9 +291,12 @@ void main() {
       await tester.pumpAndSettle();
     }
     await tester.enterText(find.byKey(const Key('nba-line')), '21,5');
+    await tester.enterText(find.byKey(const Key('nba-over-odds')), '1,90');
+    await tester.enterText(find.byKey(const Key('nba-under-odds')), '1,90');
     await tester.tap(find.text(tr('Check')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Cuidado'), findsOneWidget);
+    expect(find.text('EV por 1 unidad: +0.33'), findsOneWidget);
     await open(tester, NbaModelsPage(api: api()));
     expect(find.text('Sí, claramente'), findsOneWidget);
   });

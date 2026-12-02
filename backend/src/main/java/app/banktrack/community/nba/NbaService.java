@@ -84,7 +84,15 @@ public class NbaService {
 
     public record LineResult(String market, double line, double over, double under, double push,
                              double playProbability, Instant predictedAt, String modelVersion,
-                             Calibration backtest, String caution) {}
+                             Calibration backtest, String caution, Pricing pricing) {}
+
+    /**
+     * The odds the user typed, against the model. EV per 1 unit staked, if he plays. evBacktest uses how often
+     * Over actually came true in the backtest at this probability instead of the model's own number, when known.
+     */
+    public record PricedSide(double odds, double implied, Double fair, double edge, double ev, Double evBacktest) {}
+
+    public record Pricing(PricedSide over, PricedSide under, Double margin) {}
 
     public record Interval(double value, Double low, Double high) {}
 
@@ -278,6 +286,15 @@ public class NbaService {
     // ------------------------------------------------------------------ a line the user types
 
     public LineResult line(String gameId, String playerId, String market, double line) {
+        return line(gameId, playerId, market, line, null, null);
+    }
+
+    public LineResult line(String gameId, String playerId, String market, double line, Double overOdds, Double underOdds) {
+        for (Double o : new Double[] {overOdds, underOdds}) {
+            if (o != null && (!Double.isFinite(o) || o <= 1 || o > 100)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "odds must be decimal odds above 1 and up to 100.");
+            }
+        }
         if (!MARKETS.contains(market)) throw new ApiException(HttpStatus.BAD_REQUEST, "market must be one of " + MARKETS + ".");
         if (!Double.isFinite(line) || line < 0 || line > 200) throw new ApiException(HttpStatus.BAD_REQUEST, "line must be 0 to 200.");
         game(gameId);
@@ -296,7 +313,34 @@ public class NbaService {
         // Only P(Over) ran high in the backtest; P(Over) below 40% (a likely Under) held.
         String caution = s.over() > CAUTION_ABOVE ? "over_above_60" : null;
         return new LineResult(market, line, round(s.over()), round(s.under()), round(s.push()), f.playProbability(),
-                f.predictedAt(), f.model().version(), cal, caution);
+                f.predictedAt(), f.model().version(), cal, caution, pricing(s, cal, overOdds, underOdds));
+    }
+
+    private static Pricing pricing(Probabilities.Split s, Calibration cal, Double overOdds, Double underOdds) {
+        if (overOdds == null && underOdds == null) return null;
+        Double margin = null, fairOver = null, fairUnder = null;
+        if (overOdds != null && underOdds != null) {
+            margin = Probabilities.margin(overOdds, underOdds);
+            double total = 1 / overOdds + 1 / underOdds;
+            fairOver = (1 / overOdds) / total;
+            fairUnder = (1 / underOdds) / total;
+        }
+        // The backtest's observed rate of Over, with the model's push chance kept.
+        Double seenOver = cal == null ? null : Math.min(cal.observedOver(), 1 - s.push());
+        PricedSide over = null, under = null;
+        if (overOdds != null) {
+            var o = Probabilities.side(s.over(), s.under(), overOdds, fairOver);
+            Double bt = seenOver == null ? null : round(seenOver * (overOdds - 1) - (1 - seenOver - s.push()));
+            over = new PricedSide(o.odds(), round(o.implied()), fairOver == null ? null : round(fairOver), round(o.edge()),
+                    round(o.ev()), bt);
+        }
+        if (underOdds != null) {
+            var u = Probabilities.side(s.under(), s.over(), underOdds, fairUnder);
+            Double bt = seenOver == null ? null : round((1 - seenOver - s.push()) * (underOdds - 1) - seenOver);
+            under = new PricedSide(u.odds(), round(u.implied()), fairUnder == null ? null : round(fairUnder), round(u.edge()),
+                    round(u.ev()), bt);
+        }
+        return new Pricing(over, under, margin == null ? null : round(margin));
     }
 
     /** How often Over came true in the backtest when this model said about this much. */

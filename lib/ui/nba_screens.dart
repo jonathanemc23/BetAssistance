@@ -308,6 +308,8 @@ class _PlayerView extends StatefulWidget {
 class _PlayerViewState extends State<_PlayerView> {
   late String _market = widget.d.markets.containsKey('points') ? 'points' : widget.d.markets.keys.first;
   final _line = TextEditingController();
+  final _overOdds = TextEditingController();
+  final _underOdds = TextEditingController();
   NbaLineResult? _result;
   String? _error;
   bool _busy = false;
@@ -315,6 +317,8 @@ class _PlayerViewState extends State<_PlayerView> {
   @override
   void dispose() {
     _line.dispose();
+    _overOdds.dispose();
+    _underOdds.dispose();
     super.dispose();
   }
 
@@ -327,12 +331,24 @@ class _PlayerViewState extends State<_PlayerView> {
       });
       return;
     }
+    // Odds are optional; when typed they must be decimal odds above 1.
+    double? odds(TextEditingController c) => double.tryParse(c.text.trim().replaceAll(',', '.'));
+    final over = odds(_overOdds), under = odds(_underOdds);
+    final badOdds = (_overOdds.text.trim().isNotEmpty && (over == null || over <= 1 || over > 100)) ||
+        (_underOdds.text.trim().isNotEmpty && (under == null || under <= 1 || under > 100));
+    if (badOdds) {
+      setState(() {
+        _error = tr('Enter decimal odds such as 1.90.');
+        _result = null;
+      });
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final r = await widget.api.line(widget.d.game.id, widget.d.id, _market, v);
+      final r = await widget.api.line(widget.d.game.id, widget.d.id, _market, v, overOdds: over, underOdds: under);
       if (mounted) setState(() => _result = r);
     } on NbaError catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -397,6 +413,24 @@ class _PlayerViewState extends State<_PlayerView> {
         ),
         const SizedBox(width: 12),
         FilledButton(onPressed: _busy ? null : _check, child: Text(tr('Check'))),
+      ]),
+      const SizedBox(height: 8),
+      Row(children: [
+        for (final (key, c, label) in [
+          ('nba-over-odds', _overOdds, tr('Over odds (optional)')),
+          ('nba-under-odds', _underOdds, tr('Under odds (optional)')),
+        ]) ...[
+          Expanded(
+            child: TextField(
+              key: Key(key),
+              controller: c,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(labelText: label, hintText: '1.90', border: const OutlineInputBorder()),
+              onSubmitted: (_) => _check(),
+            ),
+          ),
+          if (key == 'nba-over-odds') const SizedBox(width: 12),
+        ],
       ]),
       if (_error != null)
         Padding(
@@ -558,6 +592,7 @@ class _LineView extends StatelessWidget {
               style: theme.textTheme.bodySmall,
             ),
           ),
+        if (r.overPrice != null || r.underPrice != null) _PriceView(r: r),
         if (r.caution == 'over_above_60')
           Container(
             margin: const EdgeInsets.only(top: 8),
@@ -568,6 +603,57 @@ class _LineView extends StatelessWidget {
               style: theme.textTheme.bodySmall?.copyWith(color: cs.onTertiaryContainer),
             ),
           ),
+      ]),
+    );
+  }
+}
+
+/// The typed odds against the model: implied chance, edge and EV per unit.
+class _PriceView extends StatelessWidget {
+  const _PriceView({required this.r});
+  final NbaLineResult r;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall;
+    String signed(double v, {bool pct = false}) {
+      final s = pct ? '${(v * 100).toStringAsFixed(1)} pts' : v.toStringAsFixed(2);
+      return v > 0 ? '+$s' : s;
+    }
+
+    Widget column(String title, NbaPrice p, double model) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700)),
+            Text(tr('Odds {odds}', {'odds': p.odds.toStringAsFixed(2)}), style: small),
+            Text(tr('Odds imply: {p}', {'p': _pct(p.fair ?? p.implied)}), style: small),
+            Text(tr('Model: {p}', {'p': _pct(model)}), style: small),
+            Text(tr('Edge: {v}', {'v': signed(p.edge, pct: true)}), style: small),
+            Text(tr('EV per 1 unit: {v}', {'v': signed(p.ev)}),
+                style: small?.copyWith(fontWeight: FontWeight.w700)),
+            if (p.evBacktest != null)
+              Text(tr('With past results: {v}', {'v': signed(p.evBacktest!)}), style: small),
+          ]),
+        );
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(12)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (r.overPrice != null) column(tr('Over {line}', {'line': _lineText(r.line)}), r.overPrice!, r.over),
+          if (r.underPrice != null) column(tr('Under {line}', {'line': _lineText(r.line)}), r.underPrice!, r.under),
+        ]),
+        if (r.margin != null) ...[
+          const SizedBox(height: 6),
+          Text(tr("Bookmaker's margin: {p}. The odds' chances are shown with it taken out.",
+              {'p': '${(r.margin! * 100).toStringAsFixed(1)}%'}), style: small),
+        ],
+        const SizedBox(height: 6),
+        Text(
+          tr("EV is what 1 unit would earn on average if the model's chance is right, and if he plays. It has not been shown yet that the model beats bookmakers' odds. Not a recommendation."),
+          style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
       ]),
     );
   }

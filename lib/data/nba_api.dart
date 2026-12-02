@@ -54,8 +54,16 @@ class NbaApi {
   Future<NbaPlayerDetail> player(String gameId, String playerId) async =>
       NbaPlayerDetail.fromJson(await _get('/games/$gameId/players/$playerId'));
 
-  Future<NbaLineResult> line(String gameId, String playerId, String market, double line) async =>
-      NbaLineResult.fromJson(await _get('/games/$gameId/players/$playerId/line', {'market': market, 'line': '$line'}));
+  /// Over/Under/Push for [line]; with decimal odds typed for either side,
+  /// also what those odds imply and the EV per unit, if he plays.
+  Future<NbaLineResult> line(String gameId, String playerId, String market, double line,
+          {double? overOdds, double? underOdds}) async =>
+      NbaLineResult.fromJson(await _get('/games/$gameId/players/$playerId/line', {
+        'market': market,
+        'line': '$line',
+        if (overOdds != null) 'overOdds': '$overOdds',
+        if (underOdds != null) 'underOdds': '$underOdds',
+      }));
 
   Future<List<NbaMarketModel>> models() async =>
       [for (final m in (await _get('/models'))['markets'] as List) NbaMarketModel.fromJson(m as Map<String, dynamic>)];
@@ -267,9 +275,11 @@ class NbaPlayerDetail {
 
 class NbaLineResult {
   NbaLineResult({required this.line, required this.over, required this.under, required this.push,
-      required this.playProbability, this.backtest, this.caution});
+      required this.playProbability, this.backtest, this.caution, this.overPrice, this.underPrice, this.margin});
   factory NbaLineResult.fromJson(Map<String, dynamic> j) {
     final b = j['backtest'] as Map<String, dynamic>?;
+    final pr = j['pricing'] as Map<String, dynamic>?;
+    NbaPrice? side(String k) => pr?[k] == null ? null : NbaPrice.fromJson(pr![k] as Map<String, dynamic>);
     return NbaLineResult(
       line: _d(j['line'])!,
       over: _d(j['over'])!,
@@ -280,15 +290,42 @@ class NbaLineResult {
           ? null
           : (predicted: _d(b['predictedOver'])!, observed: _d(b['observedOver'])!, n: b['n'] as int),
       caution: j['caution'],
+      overPrice: side('over'),
+      underPrice: side('under'),
+      margin: _d(pr?['margin']),
     );
   }
   final double line, over, under, push, playProbability;
+
+  /// The typed odds against the model, per side; the bookmaker's margin when both sides were typed.
+  final NbaPrice? overPrice, underPrice;
+  final double? margin;
 
   /// How often Over came true in the backtest when the model said about this much.
   final ({double predicted, double observed, int n})? backtest;
 
   /// over_above_60: the backtest found such P(Over) 2 to 3 points too high.
   final String? caution;
+}
+
+/// One side's typed decimal odds against the model, if he plays.
+class NbaPrice {
+  NbaPrice({required this.odds, required this.implied, this.fair, required this.edge, required this.ev, this.evBacktest});
+  factory NbaPrice.fromJson(Map<String, dynamic> j) => NbaPrice(
+        odds: _d(j['odds'])!,
+        implied: _d(j['implied'])!,
+        fair: _d(j['fair']),
+        edge: _d(j['edge'])!,
+        ev: _d(j['ev'])!,
+        evBacktest: _d(j['evBacktest']),
+      );
+  final double odds, implied, edge, ev;
+
+  /// The odds' chance with the bookmaker's margin taken out (both sides typed).
+  final double? fair;
+
+  /// EV with how often Over really came true at this probability on past games.
+  final double? evBacktest;
 }
 
 class NbaMarketModel {

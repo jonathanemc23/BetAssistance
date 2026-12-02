@@ -148,4 +148,13 @@ the engine changes.
 | 4. Model families per market, calibration, daily predictions ([report](reports/stage-4.md)) | Done |
 | 5. Server endpoints `/api/nba/*`, read-only ([report](reports/stage-5.md)) | Done |
 | 6. NBA Intelligence screens in the app ([report](reports/stage-6.md)) | Done |
-| 7. Documentation and acceptance review ([report](reports/stage-7.md)) | In review |
+| 7. Documentation and acceptance review ([report](reports/stage-7.md)) | Done |
+
+Phase 2, EV Engine:
+
+| Stage | Status |
+| --- | --- |
+| 1. Odds typed by hand: implied chance, margin, edge, EV per unit ([report](reports/ev-stage-1.md)) | In review |
+| 2. Bookmaker prop lines and odds loaded daily (needs a provider) | |
+| 3. Backtest against the market: does the model beat the odds offered | |
+| 4. Props with an edge on the screens, beside stage 3's evidence | |

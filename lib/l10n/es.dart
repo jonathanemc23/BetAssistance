@@ -1301,4 +1301,15 @@ const esStrings = <String, String>{
   'Minutes, points, rebounds and assists for the next games, as probabilities. Check any line.': 'Minutos, puntos, rebotes y asistencias para los próximos partidos, como probabilidades. Revisa cualquier línea.',
   '{n} player': '{n} jugador',
   '{n} players': '{n} jugadores',
+  // nba_screens.dart: typed odds
+  'Enter decimal odds such as 1.90.': 'Escribe cuotas decimales como 1.90.',
+  'Over odds (optional)': 'Cuota del Over (opcional)',
+  'Under odds (optional)': 'Cuota del Under (opcional)',
+  'Odds imply: {p}': 'La cuota implica: {p}',
+  'Model: {p}': 'Modelo: {p}',
+  'Edge: {v}': 'Ventaja: {v}',
+  'EV per 1 unit: {v}': 'EV por 1 unidad: {v}',
+  'With past results: {v}': 'Con resultados pasados: {v}',
+  'Bookmaker\'s margin: {p}. The odds\' chances are shown with it taken out.': 'Margen de la casa: {p}. Las probabilidades de la cuota se muestran sin él.',
+  'EV is what 1 unit would earn on average if the model\'s chance is right, and if he plays. It has not been shown yet that the model beats bookmakers\' odds. Not a recommendation.': 'El EV es lo que ganaría en promedio 1 unidad si la probabilidad del modelo es correcta, y si juega. Aún no se ha demostrado que el modelo le gane a las cuotas de las casas. No es una recomendación.',
 };

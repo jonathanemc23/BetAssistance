@@ -173,6 +173,21 @@ class NbaApiTest {
         mvc.perform(as(get(url + "?market=minutes&line=28.5")))
                 .andExpect(jsonPath("$.over", closeTo(0.5, 1e-9)))
                 .andExpect(jsonPath("$.caution", nullValue()));
+        // Typed odds: implied chance, margin, edge and EV per unit, if he plays.
+        mvc.perform(as(get(url + "?market=points&line=21.5&overOdds=1.90&underOdds=1.90")))
+                .andExpect(jsonPath("$.pricing.margin", closeTo(0.0526, 1e-4)))
+                .andExpect(jsonPath("$.pricing.over.fair", closeTo(0.5, 1e-9)))
+                .andExpect(jsonPath("$.pricing.over.edge", closeTo(0.2, 1e-9)))
+                .andExpect(jsonPath("$.pricing.over.ev", closeTo(0.33, 1e-9)))
+                .andExpect(jsonPath("$.pricing.under.ev", closeTo(-0.43, 1e-9)))
+                .andExpect(jsonPath("$.pricing.over.evBacktest", nullValue()));
+        mvc.perform(as(get(url + "?market=points&line=21.5&overOdds=2.10")))
+                .andExpect(jsonPath("$.pricing.over.fair", nullValue()))
+                .andExpect(jsonPath("$.pricing.under", nullValue()))
+                .andExpect(jsonPath("$.pricing.margin", nullValue()));
+        mvc.perform(as(get(url + "?market=points&line=21.5")))
+                .andExpect(jsonPath("$.pricing", nullValue()));
+        mvc.perform(as(get(url + "?market=points&line=21.5&overOdds=0.9"))).andExpect(status().isBadRequest());
         mvc.perform(as(get(url + "?market=steals&line=1.5"))).andExpect(status().isBadRequest());
         mvc.perform(as(get(url + "?market=points&line=-1"))).andExpect(status().isBadRequest());
         mvc.perform(as(get("/api/nba/games/g_next/players/p_3/line?market=points&line=10.5"))).andExpect(status().isNotFound());
@@ -190,6 +205,10 @@ class NbaApiTest {
                 .andExpect(jsonPath("$.over", closeTo(0.65, 1e-9)))
                 .andExpect(jsonPath("$.backtest.predictedOver").value(0.64))
                 .andExpect(jsonPath("$.backtest.observedOver").value(0.61));
+        // EV with how often Over really came true at this probability (61%), beside the model's own (65%).
+        mvc.perform(as(get("/api/nba/games/g_next/players/p_2/line?market=points&line=8.5&overOdds=1.80")))
+                .andExpect(jsonPath("$.pricing.over.ev", closeTo(0.65 * 0.8 - 0.35, 1e-4)))
+                .andExpect(jsonPath("$.pricing.over.evBacktest", closeTo(0.61 * 0.8 - 0.39, 1e-4)));
     }
 
     @Test

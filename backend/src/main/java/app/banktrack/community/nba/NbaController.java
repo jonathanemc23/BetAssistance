@@ -37,8 +37,10 @@ public class NbaController {
 
     @GetMapping("/games/{gameId}/players/{playerId}/line")
     public NbaService.LineResult line(@PathVariable String gameId, @PathVariable String playerId,
-                                      @RequestParam String market, @RequestParam double line) {
-        return nba.line(gameId, playerId, market, line);
+                                      @RequestParam String market, @RequestParam double line,
+                                      @RequestParam(required = false) Double overOdds,
+                                      @RequestParam(required = false) Double underOdds) {
+        return nba.line(gameId, playerId, market, line, overOdds, underOdds);
     }
 
     @GetMapping("/models")
