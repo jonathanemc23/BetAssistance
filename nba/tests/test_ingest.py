@@ -266,7 +266,7 @@ def test_odds_are_stored_matched_and_only_when_they_change():
                 o = lambda who, side: {"name": side, "description": who, "point": 20.5, "price": self.price}
                 return {"bookmakers": [{"key": "draftkings", "markets": [
                     {"key": "player_points", "line_type": "main",
-                     "outcomes": [o(name.upper(), "Over"), o(name.upper(), "Under"),
+                     "outcomes": [o(name.upper() + " (MEM)", "Over"), o(name.upper() + " (MEM)", "Under"),
                                   o("Somebody Unknown", "Over")]}]}]}
 
         fake = Fake()
@@ -280,3 +280,8 @@ def test_odds_are_stored_matched_and_only_when_they_change():
              " where game_id = 'g_next' order by id")
     assert rows[0] == (True, "points", 20.5, O.decimal(-110)) and rows[1][0] is False
     assert rows[-1][3] == O.decimal(-125)
+    with connect() as c:  # a row stored before its name matched gets the id on a later run
+        c.autocommit = True
+        c.execute("update nba.odds_snapshots set player_id = null where game_id = 'g_next'")
+        O.run(c, fake, now + timedelta(hours=3), "odds-4")
+    assert q("select count(*) from nba.odds_snapshots where game_id = 'g_next' and player_id is not null")[0][0] == 2

@@ -9,9 +9,12 @@ last price seen, close to the closing line.
 Matching to our ids, never guessed:
 - a game: both teams (by nickname: "LA Clippers" and "Los Angeles Clippers"
   are both Clippers) and a tip-off within 12 hours of the provider's;
-- a player: the same name, once accents, punctuation and suffixes (Jr., III)
-  are set aside, among players whose latest game was for one of the two
-  teams. Two candidates or none: player_id stays null, the name is kept.
+- a player: the same name, once a team tag ("(DEN)"), accents, punctuation
+  and suffixes (Jr., III) are set aside, among players whose latest game was
+  for one of the two teams; failing that, the same first initial and surname
+  ("Cam Johnson", "C. Johnson" for Cameron Johnson) when only one player of
+  the two teams has them. Two candidates or none: player_id stays null, the
+  name is kept, and a later run fills the id once the name matches.
 
 Only sportsbooks: DFS boards (PrizePicks, Underdog, Pick6) price every pick
 at even money, which is not a price.
@@ -52,13 +55,29 @@ def decimal(american: float | int | None) -> float | None:
 
 
 _SUFFIX = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
+_TEAM_TAG = re.compile(r"\s*\([A-Za-z]{2,4}\)\s*$")
 
 
 def name_key(name: str) -> str:
-    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    s = unicodedata.normalize("NFKD", _TEAM_TAG.sub("", name)).encode("ascii", "ignore").decode().lower()
     s = re.sub(r"[^a-z ]", " ", s.replace("'", "").replace(".", ""))
     s = _SUFFIX.sub(" ", s)
     return " ".join(s.split())
+
+
+def initial_key(key: str) -> str | None:
+    """First initial and surname of a name key: "cameron johnson" -> "c johnson"."""
+    parts = key.split()
+    return f"{parts[0][0]} {' '.join(parts[1:])}" if len(parts) >= 2 else None
+
+
+def match_player(names: dict[str, list[str]], name: str) -> str | None:
+    """Our player id for a provider name, from roster(); None unless exactly one player fits."""
+    key = name_key(name)
+    ids = names.get(key, [])
+    if not ids and initial_key(key):
+        ids = sorted({p for k, ps in names.items() if initial_key(k) == initial_key(key) for p in ps})
+    return ids[0] if len(ids) == 1 else None
 
 
 def nickname(team_name: str) -> str:
@@ -155,18 +174,24 @@ def store(conn, game_id: str, event_id, quotes: list[Quote], now: datetime, run_
                from nba.odds_snapshots where game_id = %s
                order by player_name, market, bookmaker, fetched_at desc, id desc""", (game_id,)).fetchall():
         last[(name, market, book)] = (line, op, up)
-    rows, unmatched = [], set()
+    rows, unmatched, pids = [], set(), {}
     for q in quotes:
-        if last.get((q.player_name, q.market, q.bookmaker)) == (q.line, q.over_price, q.under_price):
-            continue
-        ids = names.get(name_key(q.player_name), [])
-        pid = ids[0] if len(ids) == 1 else None
+        if q.player_name not in pids:
+            pids[q.player_name] = match_player(names, q.player_name)
+        pid = pids[q.player_name]
         if pid is None:
             unmatched.add(q.player_name)
+        if last.get((q.player_name, q.market, q.bookmaker)) == (q.line, q.over_price, q.under_price):
+            continue
         rows.append((game_id, pid, q.player_name, q.market, q.bookmaker, q.line, q.over_price, q.under_price, SOURCE,
                      str(event_id), q.source_player_id, now, run_id))
-    if rows:
-        with conn.cursor() as cur:
+    with conn.cursor() as cur:
+        # rows stored before the name could be matched get their id now
+        fill = [(pid, game_id, name) for name, pid in pids.items() if pid]
+        if fill:
+            cur.executemany("""update nba.odds_snapshots set player_id = %s
+                               where game_id = %s and player_name = %s and player_id is null""", fill)
+        if rows:
             cur.executemany(
                 """insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line, over_price,
                        under_price, source, source_event_id, source_player_id, fetched_at, run_id)
