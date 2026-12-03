@@ -15,6 +15,8 @@
                     stored in nba.predictions
   odds              bookmakers' prop odds for the next games (PropLine,
                     PROPLINE_API_KEY), stored in nba.odds_snapshots
+  picks             the day's candidate lines from the model that reads the
+                    market, stored in nba.picks [--hours 36]
   owls-import DIR   historical closing lines from an Owls Insight download
                     (a folder of Parquet files), stored in nba.odds_snapshots
   market-backtest   walk-forward backtest of the production models against
@@ -190,6 +192,19 @@ def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | 
     return 0
 
 
+def cmd_picks(s: Settings, log, run_id: str, hours: int) -> int:
+    if not _need_db(s, log):
+        return 1
+    from .db import connect
+    from .picks import run
+    with connect(s.database_url) as conn:
+        conn.autocommit = True
+        summary = run(conn, datetime.now(timezone.utc), run_id, hours)
+    log.info("picks %s", summary)
+    print(summary)
+    return 0
+
+
 def cmd_owls_import(s: Settings, log, run_id: str, folder: str) -> int:
     if not _need_db(s, log):
         return 1
@@ -252,6 +267,8 @@ def cmd_market_backtest(s: Settings, log, run_id: str, start: date | None, end: 
             M.store(conn, run_id, r, t0, t1, datetime.now(timezone.utc))
             if len(st):
                 M.store(conn, f"{run_id}-stacked", st, t0, t1, datetime.now(timezone.utc), name="market-stacked")
+                ver = M.store_stacker(conn, M.fit_stacker(r), datetime.now(timezone.utc))
+                log.info("stacker %s fitted on every scored line, now used by the daily picks", ver)
         log.info("stored as backtest runs %s and %s-stacked", run_id, run_id)
     return 0
 
@@ -312,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--families", type=lambda v: v.split(","), help="comma-separated, e.g. baseline,gbm,blend")
     od = sub.add_parser("odds")
     od.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
+    pk = sub.add_parser("picks")
+    pk.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     ow = sub.add_parser("owls-import")
     ow.add_argument("dir", help="folder with the downloaded Parquet files")
     mb = sub.add_parser("market-backtest")
@@ -340,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_odds(s, log, run_id, args.hours)
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
+    if args.cmd == "picks":
+        return cmd_picks(s, log, run_id, args.hours)
     if args.cmd == "owls-import":
         return cmd_owls_import(s, log, run_id, args.dir)
     if args.cmd == "market-backtest":

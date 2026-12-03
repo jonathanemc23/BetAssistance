@@ -14,6 +14,9 @@ import '../l10n/l10n.dart';
 ///    a line the user types.
 /// 4. [NbaModelsPage]: which model each market uses and how it did on past
 ///    games.
+/// 5. [NbaPicksPage]: the day's candidate lines from the model that also reads
+///    the bookmakers' odds, with their minimum odds, a parlay of 1 to 4 of
+///    them, and [NbaPicksRecordPage], how the saved picks really did.
 ///
 /// Nothing here places, logs or settles a bet, and nothing touches the
 /// bankroll. These are probabilities checked on past games; there are no
@@ -114,6 +117,12 @@ class NbaGamesPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(tr('NBA Intelligence')), actions: [
+        IconButton(
+          tooltip: tr('Picks of the day'),
+          icon: const Icon(Icons.star_outline),
+          onPressed: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => NbaPicksPage(api: api))),
+        ),
         IconButton(
           tooltip: tr('How the models did'),
           icon: const Icon(Icons.insights_outlined),
@@ -840,6 +849,377 @@ class _ModelCard extends StatelessWidget {
             ],
           ],
         ]),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- 5. picks of the day
+
+String _bookName(String b) => switch (b) {
+      'draftkings' => 'DraftKings',
+      'fanduel' => 'FanDuel',
+      'betmgm' => 'BetMGM',
+      'caesars' => 'Caesars',
+      'espnbet' => 'ESPN BET',
+      'bet365' => 'bet365',
+      'betrivers' => 'BetRivers',
+      'fanatics' => 'Fanatics',
+      'pinnacle' => 'Pinnacle',
+      _ => b.isEmpty ? b : b[0].toUpperCase() + b.substring(1),
+    };
+
+String _sideText(String side, double line) =>
+    side == 'over' ? tr('Over {line}', {'line': _lineText(line)}) : tr('Under {line}', {'line': _lineText(line)});
+
+String _signedPct(double v) => '${v > 0 ? '+' : ''}${(v * 100).toStringAsFixed(1)}%';
+
+String _resultText(String r) => switch (r) {
+      'won' => tr('Won'),
+      'lost' => tr('Lost'),
+      'push' => tr('Push'),
+      _ => tr('Void'),
+    };
+
+/// The day's candidate lines from the engine, the highest chance first, each with the lowest odds
+/// worth taking; pick 1 to 4 of them to see them as a parlay. Read-only: nothing is placed or logged.
+class NbaPicksPage extends StatefulWidget {
+  const NbaPicksPage({super.key, required this.api});
+  final NbaApi api;
+
+  static const maxLegs = 4;
+
+  @override
+  State<NbaPicksPage> createState() => _NbaPicksPageState();
+}
+
+class _NbaPicksPageState extends State<NbaPicksPage> {
+  final _legs = <int, NbaPick>{};
+  bool _valueOnly = false;
+
+  void _toggle(NbaPick p) {
+    setState(() {
+      if (_legs.remove(p.id) != null) return;
+      if (_legs.length >= NbaPicksPage.maxLegs) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(tr('A parlay here has up to 4 lines.'))));
+        return;
+      }
+      _legs[p.id] = p;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('Picks of the day')), actions: [
+        IconButton(
+          tooltip: tr('Record of the picks'),
+          icon: const Icon(Icons.fact_check_outlined),
+          onPressed: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => NbaPicksRecordPage(api: widget.api))),
+        ),
+      ]),
+      bottomNavigationBar: _legs.isEmpty
+          ? null
+          : _ParlayBar(legs: _legs.values.toList(), onClear: () => setState(_legs.clear)),
+      body: _Loader<NbaPicks>(
+        load: () => widget.api.picks(),
+        build: (context, data, reload) {
+          final theme = Theme.of(context);
+          final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+          final shown = [for (final p in data.picks) if (!_valueOnly || p.ev > 0) p];
+          return RefreshIndicator(
+            onRefresh: reload,
+            child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+              Text(tr('The lines of the next games, the most likely first. Min odds: below that price the line has no value.'),
+                  style: theme.textTheme.bodyMedium),
+              if (data.updatedAt != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(tr('Updated {when}', {'when': _when(data.updatedAt!)}), style: small),
+                ),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                FilterChip(
+                  label: Text(tr('Only with value (EV > 0)')),
+                  selected: _valueOnly,
+                  onSelected: (v) => setState(() => _valueOnly = v),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              if (shown.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 32),
+                  child: Text(tr('No picks for the next games yet. They come once the day\'s odds are in.'),
+                      textAlign: TextAlign.center),
+                ),
+              for (final p in shown) _PickCard(p: p, selected: _legs.containsKey(p.id), onToggle: () => _toggle(p)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  tr("Candidates, not recommendations. The chance comes from the model that also reads the bookmakers' lines: in the backtest it was a little more accurate than the books, but a return has not been shown yet. Nothing here places or logs a bet."),
+                  style: small,
+                ),
+              ),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _PickCard extends StatelessWidget {
+  const _PickCard({required this.p, required this.selected, required this.onToggle});
+  final NbaPick p;
+  final bool selected;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final small = theme.textTheme.bodySmall;
+    final open = p.result == null && p.tipoff.isAfter(DateTime.now());
+    final result = p.result;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      color: selected ? cs.secondaryContainer : null,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: open ? onToggle : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 14, 10),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Checkbox(value: selected, onChanged: open ? (_) => onToggle() : null),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p.team == null ? p.playerName : '${p.playerName} · ${p.team}',
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                Text('${_sideText(p.side, p.line)} · ${_marketName(p.market)}', style: theme.textTheme.bodyMedium),
+                Text('${p.matchup} · ${_when(p.tipoff)}', style: small),
+                const SizedBox(height: 4),
+                Text(
+                  tr('Min odds {min} · best {odds} at {book}',
+                      {'min': p.minOdds.toStringAsFixed(2), 'odds': p.odds.toStringAsFixed(2), 'book': _bookName(p.book)}),
+                  style: small?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  tr('Model alone {model} · books {books} ({n}) · EV {ev}', {
+                    'model': _pct(p.modelProb),
+                    'books': _pct(p.marketProb),
+                    'n': p.books,
+                    'ev': _signedPct(p.ev),
+                  }),
+                  style: small,
+                ),
+                if (result != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      p.actual == null
+                          ? _resultText(result)
+                          : '${_resultText(result)} · ${_num(p.actual!, 0)} ${_marketName(p.market).toLowerCase()}',
+                      style: small?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: result == 'won' ? Colors.green.shade700 : (result == 'lost' ? cs.error : null),
+                      ),
+                    ),
+                  ),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(_pct(p.prob), style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              Text(tr('chance'), style: theme.textTheme.labelSmall),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The picked lines as one parlay: the chance all of them win and the lowest total odds worth taking.
+class _ParlayBar extends StatelessWidget {
+  const _ParlayBar({required this.legs, required this.onClear});
+  final List<NbaPick> legs;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final small = theme.textTheme.bodySmall;
+    final x = nbaParlay(legs);
+    return Material(
+      color: cs.surfaceContainerHigh,
+      elevation: 6,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+          child: Row(children: [
+            Expanded(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(
+                  legs.length == 1
+                      ? tr('Single: chance {p}', {'p': _pct(x.prob)})
+                      : tr('Parlay of {n}: chance {p}', {'n': legs.length, 'p': _pct(x.prob)}),
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  tr('Min odds {min} · best odds found {odds}',
+                      {'min': x.minOdds.toStringAsFixed(2), 'odds': x.odds.toStringAsFixed(2)}),
+                  style: small,
+                ),
+                if (x.related)
+                  Text(
+                    tr('Lines from the same game or player move together, so this chance is only a rough guide.'),
+                    style: small?.copyWith(color: cs.tertiary),
+                  ),
+              ]),
+            ),
+            TextButton(onPressed: onClear, child: Text(tr('Clear'))),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// How the picks of record really did, graded against the box score, beside the backtest's evidence.
+class NbaPicksRecordPage extends StatefulWidget {
+  const NbaPicksRecordPage({super.key, required this.api});
+  final NbaApi api;
+
+  @override
+  State<NbaPicksRecordPage> createState() => _NbaPicksRecordPageState();
+}
+
+class _NbaPicksRecordPageState extends State<NbaPicksRecordPage> {
+  int _days = 30;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall;
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('Record of the picks'))),
+      body: _Loader<NbaRecord>(
+        key: ValueKey(_days),
+        load: () => widget.api.record(days: _days),
+        build: (context, r, reload) {
+          String bucketName(String n) => switch (n) {
+                'all' => tr('All'),
+                'ev>0' => 'EV > 0',
+                'ev>5%' => 'EV > 5%',
+                _ => NbaApi.markets.contains(n) ? _marketName(n) : n,
+              };
+          Widget row(List<String> cells, {bool head = false}) {
+            final style = head ? theme.textTheme.labelSmall : small;
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(children: [
+                Expanded(flex: 4, child: Text(cells[0], style: style)),
+                for (final c in cells.skip(1)) Expanded(flex: 3, child: Text(c, style: style, textAlign: TextAlign.end)),
+              ]),
+            );
+          }
+
+          Widget table(String title, List<NbaBucket> buckets) => Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    row([tr('Group'), tr('W-L-P'), tr('Hit'), tr('Said'), tr('Return')], head: true),
+                    for (final b in buckets)
+                      row([
+                        bucketName(b.name),
+                        '${b.won}-${b.lost}-${b.push}',
+                        b.hitRate == null ? '-' : _pct(b.hitRate!),
+                        b.meanProb == null ? '-' : _pct(b.meanProb!),
+                        b.roi == null ? '-' : _signedPct(b.roi!),
+                      ]),
+                  ]),
+                ),
+              );
+          final all = r.byEv.isEmpty ? null : r.byEv.first;
+          final bt = r.backtest;
+          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+            Text(
+              tr('Each pick is saved before the game and graded against the box score: won, lost, push (the stat landed on the line) or void (he didn\'t play).'),
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              for (final d in const [7, 30, 90, 365])
+                ChoiceChip(
+                  label: Text(tr('{n} days', {'n': d})),
+                  selected: _days == d,
+                  onSelected: (_) => setState(() => _days = d),
+                ),
+            ]),
+            const SizedBox(height: 12),
+            if (all == null || all.n == 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(tr('No graded picks in these days yet.'), textAlign: TextAlign.center),
+              )
+            else ...[
+              Text(
+                tr('{n} picks: {won} won, {lost} lost, {push} push, {void} void.',
+                    {'n': all.n, 'won': all.won, 'lost': all.lost, 'push': all.push, 'void': all.voided}),
+                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              table(tr('By value'), r.byEv),
+              table(tr('By chance'), r.byProb),
+              table(tr('By market'), r.byMarket),
+              Text(tr('Hit: share won of won + lost. Said: the average chance given. Return: per 1 unit at the odds found.'),
+                  style: small),
+            ],
+            if (bt != null && bt.roi != null) ...[
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(tr('The backtest'), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                    if (bt.from != null && bt.to != null)
+                      Text(tr('Past games, {from} to {to}', {'from': bt.from, 'to': bt.to}), style: small),
+                    const SizedBox(height: 6),
+                    Text(
+                      tr('Return at EV above 5%: {roi} ({low} to {high}), {n} bets.', {
+                        'roi': _signedPct(bt.roi!),
+                        'low': bt.roiLow == null ? '?' : _signedPct(bt.roiLow!),
+                        'high': bt.roiHigh == null ? '?' : _signedPct(bt.roiHigh!),
+                        'n': NumberFormat.decimalPattern().format(bt.bets ?? 0),
+                      }),
+                      style: small,
+                    ),
+                    if (bt.brierDiff != null)
+                      Text(
+                        bt.brierDiffHigh != null && bt.brierDiffHigh! < 0
+                            ? tr('Accuracy against the books: a little better.')
+                            : tr('Accuracy against the books: not better.'),
+                        style: small,
+                      ),
+                    const SizedBox(height: 6),
+                    Text(
+                      tr('On the best-timed lines the return was not shown. The record above is the real test.'),
+                      style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ]),
+                ),
+              ),
+            ],
+          ]);
+        },
       ),
     );
   }

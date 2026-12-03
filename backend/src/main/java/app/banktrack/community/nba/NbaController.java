@@ -15,9 +15,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/nba")
 public class NbaController {
     private final NbaService nba;
+    private final PicksService picks;
 
-    public NbaController(NbaService nba) {
+    public NbaController(NbaService nba, PicksService picks) {
         this.nba = nba;
+        this.picks = picks;
     }
 
     @GetMapping("/games")
@@ -41,6 +43,16 @@ public class NbaController {
                                       @RequestParam(required = false) Double overOdds,
                                       @RequestParam(required = false) Double underOdds) {
         return nba.line(gameId, playerId, market, line, overOdds, underOdds);
+    }
+
+    @GetMapping("/picks")
+    public PicksService.Picks picks(@RequestParam(defaultValue = "36") int hours) {
+        return picks.upcoming(hours);
+    }
+
+    @GetMapping("/picks/record")
+    public PicksService.Record record(@RequestParam(defaultValue = "90") int days) {
+        return picks.record(days);
     }
 
     @GetMapping("/models")
