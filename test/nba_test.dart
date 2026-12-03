@@ -162,8 +162,66 @@ MockClient server({bool signedOut = false}) => MockClient((req) async {
           'note': 'n',
         };
       }
+      else if (p == '/api/nba/picks') {
+        body = {
+          'picks': [
+            pickJson(1, 'p_1', 'Ann Star', 'over', 21.5, 0.64, 1.95),
+            pickJson(2, 'p_2', 'Bo Lane', 'under', 5.5, 0.58, 1.9, ev: -0.02),
+            pickJson(3, 'p_1', 'Ann Star', 'over', 4.5, 0.55, 2.0, market: 'assists'),
+            pickJson(4, 'p_4', 'Di Done', 'over', 10.5, 0.6, 1.8, past: true),
+            pickJson(5, 'p_5', 'Ed Five', 'over', 7.5, 0.53, 2.1),
+            pickJson(6, 'p_6', 'Fa Six', 'under', 3.5, 0.52, 2.1),
+          ],
+          'updatedAt': tip,
+          'note': 'n',
+        };
+      } else if (p == '/api/nba/picks/record') {
+        Map<String, dynamic> b(String n, int w, int l, int pu, int v) => {
+              'name': n, 'n': w + l + pu + v, 'won': w, 'lost': l, 'push': pu, 'voided': v,
+              'hitRate': w + l == 0 ? null : w / (w + l), 'meanProb': 0.6, 'roi': w + l == 0 ? null : 0.031,
+            };
+        body = {
+          'days': int.parse(req.url.queryParameters['days']!),
+          'byEv': [b('all', 6, 3, 1, 1), b('ev>0', 5, 2, 1, 0), b('ev>5%', 2, 1, 0, 0)],
+          'byProb': [b('50-55%', 1, 1, 0, 0), b('55-60%', 2, 1, 0, 0), b('60-65%', 2, 1, 1, 0), b('65%+', 1, 0, 0, 1)],
+          'byMarket': [b('points', 4, 2, 0, 1), b('rebounds', 1, 1, 0, 0), b('assists', 1, 0, 1, 0)],
+          'backtest': {
+            'runId': 'mb-stacked', 'from': '2022-10-18', 'to': '2026-12-02', 'roi': 0.053, 'roiLow': 0.005,
+            'roiHigh': 0.104, 'bets': 1575, 'brierDiff': -0.0004, 'brierDiffLow': -0.0006, 'brierDiffHigh': -0.0002,
+          },
+          'note': 'n',
+        };
+      }
       return body == null ? http.Response('{"error":"No such game."}', 404) : http.Response(jsonEncode(body), 200);
     });
+
+Map<String, dynamic> pickJson(int id, String pid, String name, String side, double line, double prob, double odds,
+        {String market = 'points', double ev = 0.04, bool past = false}) =>
+    {
+      'id': id,
+      'gameId': past ? 'g_0' : 'g_1',
+      'tipoffAt': past ? DateTime.now().toUtc().subtract(const Duration(hours: 2)).toIso8601String() : tip,
+      'gameStatus': past ? 'final' : 'scheduled',
+      'matchup': 'AAA @ BBB',
+      'playerId': pid,
+      'playerName': name,
+      'team': past ? 'AAA' : null,
+      'market': market,
+      'side': side,
+      'line': line,
+      'prob': prob,
+      'probPush': 0.0,
+      'modelProb': 0.6,
+      'marketProb': 0.52,
+      'minOdds': 1 / prob,
+      'book': 'draftkings',
+      'odds': odds,
+      'ev': ev,
+      'books': 4,
+      'createdAt': tip,
+      'actual': past ? 12.0 : null,
+      'result': past ? 'won' : null,
+    };
 
 NbaApi api({bool signedIn = true}) =>
     NbaApi(server: 'https://srv.test/', token: () async => signedIn ? 'tok' : null, client: server());
@@ -271,6 +329,75 @@ void main() {
     expect(find.textContaining('There are no odds here'), findsOneWidget);
   });
 
+  test('the picks and their record come through, and a parlay multiplies the chances', () async {
+    final a = api();
+    final p = await a.picks();
+    expect(p.picks, hasLength(6));
+    expect(p.picks.first.minOdds, closeTo(1 / 0.64, 1e-9));
+    expect(p.picks[3].result, 'won');
+    expect(requests.last.queryParameters, {'hours': '36'});
+    final r = await a.record(days: 30);
+    expect(r.byEv.first.voided, 1);
+    expect(r.backtest!.bets, 1575);
+    final x = nbaParlay([p.picks[0], p.picks[1]]);
+    expect(x.prob, closeTo(0.64 * 0.58, 1e-9));
+    expect(x.minOdds, closeTo(1 / (0.64 * 0.58), 1e-9));
+    expect(x.odds, closeTo(1.95 * 1.9, 1e-9));
+    // Both from the same game: they move together.
+    expect(x.related, isTrue);
+    expect(nbaParlay([p.picks[0], p.picks[3]]).related, isFalse);
+  });
+
+  testWidgets('the picks of the day: a parlay of up to 4, then the record', (tester) async {
+    await open(tester, NbaGamesPage(api: api()));
+    await tester.tap(find.byTooltip('Picks of the day'));
+    await tester.pumpAndSettle();
+    expect(find.text('64%'), findsOneWidget);
+    expect(find.text('Min odds 1.56 · best 1.95 at DraftKings'), findsOneWidget);
+    expect(find.text('Won · 12 points'), findsOneWidget);
+    // Value only hides the line with a negative EV.
+    await tester.tap(find.text('Only with value (EV > 0)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bo Lane'), findsNothing);
+    await tester.tap(find.text('Only with value (EV > 0)'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Ann Star').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Single: chance 64%'), findsOneWidget);
+    await tester.tap(find.text('Bo Lane'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parlay of 2: chance 37%'), findsOneWidget);
+    expect(find.textContaining('Min odds 2.69 · best odds found 3.7'), findsOneWidget);
+    // Two lines of the same game: the chance is only a guide.
+    expect(find.textContaining('rough guide'), findsOneWidget);
+    await tester.tap(find.text('Ann Star').last);
+    await tester.pumpAndSettle();
+    // A game already played can't be added; a 5th line is refused.
+    await tester.tap(find.text('Di Done · AAA'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parlay of 3: chance 20%'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Fa Six'), 200);
+    await tester.tap(find.text('Ed Five'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fa Six'));
+    await tester.pumpAndSettle();
+    expect(find.text('A parlay here has up to 4 lines.'), findsOneWidget);
+    expect(find.textContaining('Parlay of 4'), findsOneWidget);
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Parlay of'), findsNothing);
+
+    await tester.tap(find.byTooltip('Record of the picks'));
+    await tester.pumpAndSettle();
+    expect(find.text('11 picks: 6 won, 3 lost, 1 push, 1 void.'), findsOneWidget);
+    expect(find.text('Return at EV above 5%: +5.3% (+0.5% to +10.4%), 1,575 bets.'), findsOneWidget);
+    expect(find.text('Accuracy against the books: a little better.'), findsOneWidget);
+    await tester.tap(find.text('90 days'));
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters, {'days': '90'});
+  });
+
   testWidgets('signed out, the page says so in Spanish too', (tester) async {
     L10n.use(AppLanguage.es);
     await open(tester, NbaGamesPage(api: api(signedIn: false)));
@@ -299,5 +426,12 @@ void main() {
     expect(find.text('EV por 1 unidad: +0.33'), findsOneWidget);
     await open(tester, NbaModelsPage(api: api()));
     expect(find.text('Sí, claramente'), findsOneWidget);
+    await open(tester, NbaPicksPage(api: api()));
+    await tester.tap(find.text('Ann Star').first);
+    await tester.tap(find.text('Bo Lane'));
+    await tester.pumpAndSettle();
+    expect(find.text('Combinada de 2: probabilidad 37%'), findsOneWidget);
+    await open(tester, NbaPicksRecordPage(api: api()));
+    expect(find.text('Por mercado'), findsOneWidget);
   });
 }

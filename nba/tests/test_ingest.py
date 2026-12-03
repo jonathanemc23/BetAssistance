@@ -6,6 +6,7 @@ are emptied first, so never point it at a database whose data you need.
 import os
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 
 from conftest import FIXTURES
@@ -335,3 +336,40 @@ def test_the_market_backtest_reads_the_last_line_before_tip_off():
                          values (%s, %s, 'x', 'points', 'draftkings', %s, 1.9, 1.9, 'test', 'e', %s, 'r')""", (gid, pid, line, at))
         lines = M.closing_lines(c)
     assert lines[["game_id", "line"]].values.tolist() == [[gid, 21.5]]
+
+
+def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_minimum_odds():
+    import json
+    from nba_engine import market as M
+    from nba_engine import picks as P
+    from nba_engine.predict import run
+    load(FakeEspn())
+    tip = datetime(2025, 11, 22, 0, 30, tzinfo=timezone.utc)
+    now = datetime(2025, 11, 21, 15, tzinfo=timezone.utc)
+    with connect() as c:
+        c.autocommit = True
+        c.execute("""insert into nba.games (game_id, season, season_type, home_team_id, away_team_id, tipoff_at,
+                         status, source, fetched_at)
+                     values ('g_next', 2026, 'regular', 't_mem', 't_sac', %s, 'scheduled', 'test', %s)""", (tip, now))
+        run(c, now, "pred-1")
+        assert P.run(c, now, "picks-0")["picks"] == 0          # no stacker yet: nothing to pick with
+        pid, mean = c.execute("select player_id, mean from nba.predictions where game_id = 'g_next'"
+                              " and market = 'points' order by mean desc limit 1").fetchone()
+        line = float(np.floor(mean)) + 0.5
+        for book, lo, o, u in (("dk", line, 1.9, 1.9), ("fd", line, 2.05, 1.75), ("mgm", line + 30, 1.9, 1.9)):
+            c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
+                             over_price, under_price, source, source_event_id, fetched_at, run_id)
+                         values ('g_next', %s, 'x', 'points', %s, %s, %s, %s, 'propline', 'e', %s, 'r')""",
+                      (pid, book, lo, o, u, now - timedelta(minutes=5)))
+        # A stacker that follows the model alone (only model_lo matters).
+        feats = ["market_lo", "model_lo", "mean_gap", "l10_gap", "book_line_gap", "book_chance_gap", "books",
+                 "is_points", "is_rebounds", "is_assists"]
+        st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0}
+        M.store_stacker(c, st, now - timedelta(days=1))
+        res = P.run(c, now, "picks-1")
+    assert res["picks"] == 1 and res["left_out"] == 1                # mgm's line is a data error
+    side, ln, prob, model_prob, mn, book, odds, ev = q(
+        "select side, line, prob, model_prob, min_odds, book, odds, ev from nba.picks")[0]
+    assert ln == line and abs(prob - model_prob) < 1e-6 and abs(mn - 1 / prob) < 1e-9
+    assert (side, book) in {("over", "fd"), ("under", "dk")}         # the better price for the side taken
+    assert abs(ev - ((prob * (odds - 1) - (1 - prob)) * (1 - q("select prob_push from nba.picks")[0][0]))) < 1e-9

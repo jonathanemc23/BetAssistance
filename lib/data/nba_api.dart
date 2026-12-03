@@ -65,6 +65,12 @@ class NbaApi {
         if (underOdds != null) 'underOdds': '$underOdds',
       }));
 
+  /// The day's candidate lines, the highest chance first (games from a few hours ago to [hours] ahead).
+  Future<NbaPicks> picks({int hours = 36}) async => NbaPicks.fromJson(await _get('/picks', {'hours': '$hours'}));
+
+  /// How the picks of record did over the last [days], graded against the box score.
+  Future<NbaRecord> record({int days = 90}) async => NbaRecord.fromJson(await _get('/picks/record', {'days': '$days'}));
+
   Future<List<NbaMarketModel>> models() async =>
       [for (final m in (await _get('/models'))['markets'] as List) NbaMarketModel.fromJson(m as Map<String, dynamic>)];
 }
@@ -360,4 +366,129 @@ class NbaMarketModel {
   final Map<String, double> metrics;
   final Map<String, ({double value, double? low, double? high})> vsBaseline;
   final List<({double predicted, double observed, int n})> calibration;
+}
+
+/// One candidate line: the side and book with the best EV for a player prop, as the engine saved it
+/// before tip-off. [prob] is the chance of the side if it doesn't push; [minOdds] = 1 / [prob].
+class NbaPick {
+  NbaPick({required this.id, required this.gameId, required this.tipoff, required this.gameStatus,
+      required this.matchup, required this.playerId, required this.playerName, this.team, required this.market,
+      required this.side, required this.line, required this.prob, this.probPush = 0, required this.modelProb,
+      required this.marketProb, required this.minOdds, required this.book, required this.odds, required this.ev,
+      this.books = 1, this.createdAt, this.actual, this.result});
+  factory NbaPick.fromJson(Map<String, dynamic> j) => NbaPick(
+        id: j['id'] as int,
+        gameId: j['gameId'],
+        tipoff: _t(j['tipoffAt'])!,
+        gameStatus: j['gameStatus'],
+        matchup: j['matchup'],
+        playerId: j['playerId'],
+        playerName: j['playerName'],
+        team: j['team'],
+        market: j['market'],
+        side: j['side'],
+        line: _d(j['line'])!,
+        prob: _d(j['prob'])!,
+        probPush: _d(j['probPush']) ?? 0,
+        modelProb: _d(j['modelProb'])!,
+        marketProb: _d(j['marketProb'])!,
+        minOdds: _d(j['minOdds'])!,
+        book: j['book'],
+        odds: _d(j['odds'])!,
+        ev: _d(j['ev'])!,
+        books: (j['books'] as int?) ?? 1,
+        createdAt: _t(j['createdAt']),
+        actual: _d(j['actual']),
+        result: j['result'],
+      );
+  final int id, books;
+  final String gameId, gameStatus, matchup, playerId, playerName, market, side, book;
+  final String? team;
+  final DateTime tipoff;
+  final DateTime? createdAt;
+  final double line, prob, probPush, modelProb, marketProb, minOdds, odds, ev;
+  final double? actual;
+
+  /// won, lost, push or void once the game is final; null before.
+  final String? result;
+}
+
+class NbaPicks {
+  NbaPicks(this.picks, this.updatedAt);
+  factory NbaPicks.fromJson(Map<String, dynamic> j) =>
+      NbaPicks([for (final p in j['picks'] as List) NbaPick.fromJson(p as Map<String, dynamic>)], _t(j['updatedAt']));
+  final List<NbaPick> picks;
+  final DateTime? updatedAt;
+}
+
+/// The graded picks of one group: hit rate over won + lost, return per unit over the staked ones.
+class NbaBucket {
+  NbaBucket({required this.name, this.n = 0, this.won = 0, this.lost = 0, this.push = 0, this.voided = 0,
+      this.hitRate, this.meanProb, this.roi});
+  factory NbaBucket.fromJson(Map<String, dynamic> j) => NbaBucket(
+        name: j['name'],
+        n: j['n'] as int,
+        won: j['won'] as int,
+        lost: j['lost'] as int,
+        push: j['push'] as int,
+        voided: j['voided'] as int,
+        hitRate: _d(j['hitRate']),
+        meanProb: _d(j['meanProb']),
+        roi: _d(j['roi']),
+      );
+  final String name;
+  final int n, won, lost, push, voided;
+  final double? hitRate, meanProb, roi;
+}
+
+class NbaRecord {
+  NbaRecord({required this.days, this.byEv = const [], this.byProb = const [], this.byMarket = const [],
+      this.backtest});
+  factory NbaRecord.fromJson(Map<String, dynamic> j) {
+    List<NbaBucket> list(String k) =>
+        [for (final b in (j[k] as List?) ?? const []) NbaBucket.fromJson(b as Map<String, dynamic>)];
+    final b = j['backtest'] as Map<String, dynamic>?;
+    return NbaRecord(
+      days: j['days'] as int,
+      byEv: list('byEv'),
+      byProb: list('byProb'),
+      byMarket: list('byMarket'),
+      backtest: b == null
+          ? null
+          : (
+              from: b['from'] as String?,
+              to: b['to'] as String?,
+              roi: _d(b['roi']),
+              roiLow: _d(b['roiLow']),
+              roiHigh: _d(b['roiHigh']),
+              bets: b['bets'] as int?,
+              brierDiff: _d(b['brierDiff']),
+              brierDiffHigh: _d(b['brierDiffHigh']),
+            ),
+    );
+  }
+  final int days;
+  final List<NbaBucket> byEv, byProb, byMarket;
+
+  /// The backtest of the model that reads the market: return at EV above 5%, and its
+  /// accuracy against the books (Brier difference; below 0 is better than the books).
+  final ({String? from, String? to, double? roi, double? roiLow, double? roiHigh, int? bets, double? brierDiff,
+      double? brierDiffHigh})? backtest;
+}
+
+/// A parlay of [legs]: the chance all win if each is independent of the others, and the lowest
+/// total odds worth taking. Legs from the same game or player are not independent.
+({double prob, double minOdds, double odds, bool related}) nbaParlay(List<NbaPick> legs) {
+  var prob = 1.0, odds = 1.0;
+  for (final l in legs) {
+    prob *= l.prob;
+    odds *= l.odds;
+  }
+  final games = {for (final l in legs) l.gameId}, players = {for (final l in legs) l.playerId};
+  return (
+    prob: prob,
+    minOdds: prob > 0 ? 1 / prob : double.infinity,
+    odds: odds,
+    related: games.length < legs.length || players.length < legs.length,
+  );
 }

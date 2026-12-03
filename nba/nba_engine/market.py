@@ -177,6 +177,40 @@ def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: t
     return pd.concat(out) if out else r.iloc[0:0]
 
 
+def fit_stacker(r: pd.DataFrame) -> dict:
+    """The model that reads the market, fitted on every scored line, as plain numbers: what the
+    daily picks apply to the day's lines."""
+    from sklearn.linear_model import LogisticRegression
+    s = r[r["result"] != 0]
+    feats = stack_features(s)
+    lr = LogisticRegression(C=1.0, max_iter=2000).fit(feats, (s["result"] == 1).astype(int))
+    return {"features": list(feats.columns), "coef": [float(c) for c in lr.coef_[0]],
+            "intercept": float(lr.intercept_[0]), "lines": int(len(s)),
+            "from": str(min(s["date"])), "to": str(max(s["date"]))}
+
+
+def apply_stacker(st: dict, r: pd.DataFrame) -> np.ndarray:
+    """P(Over | no push) for each line, from a fitted stacker."""
+    f = stack_features(r)[st["features"]].to_numpy(float)
+    z = f @ np.asarray(st["coef"]) + st["intercept"]
+    return 1 / (1 + np.exp(-z))
+
+
+def store_stacker(conn, st: dict, now: datetime) -> str:
+    """A new production row in nba.models (name 'stacker'); the previous one is retired."""
+    from .models import code_hash
+    ver = f"stacker-{now:%Y%m%d%H%M}-{code_hash()[:6]}"
+    with conn.transaction():
+        conn.execute("update nba.models set status = 'retired' where name = 'stacker' and status = 'production'")
+        conn.execute(
+            """insert into nba.models (name, version, family, params_json, code_hash, trained_to, trained_at, status,
+                                       notes)
+               values ('stacker', %s, 'stacker', %s, %s, %s, %s, 'production',
+                       'logistic regression on the model and the market, fitted on every scored line')""",
+            (ver, json.dumps(st), code_hash(), now, now))
+    return ver
+
+
 def diagnose(r: pd.DataFrame, log=None) -> str:
     """Where a stacked model's return comes from, before believing it.
 
