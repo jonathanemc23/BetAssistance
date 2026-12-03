@@ -11,8 +11,10 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -24,11 +26,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PicksApiTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
 
-    static boolean loaded;
     static final Instant NOW = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
     static OffsetDateTime at(Instant t) {
@@ -58,10 +60,22 @@ class PicksApiTest {
                 at(created), at(created));
     }
 
-    @BeforeEach
+    /** The other NBA tests share this database: take out what was put in. */
+    @AfterAll
+    void unload() {
+        jdbc.update("delete from nba.picks where game_id in ('g_pk_past', 'g_pk_next')");
+        jdbc.update("delete from nba.predictions where game_id in ('g_pk_past', 'g_pk_next')");
+        jdbc.update("delete from nba.player_games where game_id = 'g_pk_past'");
+        jdbc.update("delete from nba.games where game_id in ('g_pk_past', 'g_pk_next')");
+        jdbc.update("delete from nba.players where player_id in ('p_7', 'p_8', 'p_9', 'p_10')");
+        jdbc.update("delete from nba.models where name = 'points' and version = 'pk-v'");
+        jdbc.update("delete from nba.backtest_metrics where run_id = 'mb-stacked'");
+        jdbc.update("delete from nba.backtest_runs where run_id = 'mb-stacked'");
+        jdbc.update("delete from nba.teams where team_id in ('t_ccc', 't_ddd')");
+    }
+
+    @BeforeAll
     void load() {
-        if (loaded) return;
-        loaded = true;
         jdbc.update("insert into nba.teams values ('t_ccc', 'CCC', 'Charlie'), ('t_ddd', 'DDD', 'Delta')");
         jdbc.update("insert into nba.players (player_id, name, position) values ('p_7', 'Gus Won', 'G'),"
                 + " ('p_8', 'Hal Lost', 'F'), ('p_9', 'Ike Push', 'C'), ('p_10', 'Jo Out', 'G')");
