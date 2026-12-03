@@ -55,6 +55,18 @@ def closing_lines(conn) -> pd.DataFrame:
                                        "source"])
 
 
+def clean(lines: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Leave out a book's line that is far from the others for the same prop: with 3 or more
+    books, more than 2 points and 25% away from their median. Those are data errors (Gobert at
+    20.5 points where four books had 10.5), not prices anyone could take."""
+    key = ["game_id", "player_id", "market"]
+    g = lines.groupby(key)["line"]
+    n, med = g.transform("size"), g.transform("median")
+    gap = (lines["line"] - med).abs()
+    bad = (n >= 3) & (gap > 2) & (gap > 0.25 * med.abs())
+    return lines[~bad].reset_index(drop=True), int(bad.sum())
+
+
 def score(test: pd.DataFrame, f, market: str, lines: pd.DataFrame) -> pd.DataFrame:
     """One row per line offered on a test row: model and market chances, the outcome, EV per side."""
     t = test.reset_index(drop=True)
@@ -74,6 +86,7 @@ def score(test: pd.DataFrame, f, market: str, lines: pd.DataFrame) -> pd.DataFra
         p_over=po, p_under=pu, p_push=pp,
         model_over=po / np.maximum(po + pu, 1e-9), market_over=io / (io + iu), margin=io + iu - 1,
         result=np.where(y > line, 1, np.where(y < line, -1, 0)),
+        mean=dists.pmf_mean(f.pmf[market][i]), l10=t[f"{market}_l10"].to_numpy()[i],
         ev_over=po * (o - 1) - pu, ev_under=pu * (u - 1) - po)
     return out
 
@@ -93,11 +106,121 @@ def walk_forward(d: pd.DataFrame, lines: pd.DataFrame, start: datetime, end: dat
         for m in MARKETS:
             r = score(test, fc[PRODUCTION[m]], m, lines)
             if len(r):
-                out.append(r)
+                out.append(r.assign(window=t0))
         if log:
             log.info("window %s..%s: trained on %d rows, %d lines scored", t0.date(), t1.date(), len(train),
                      sum(len(x) for x in out))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+
+
+# ---------------------------------------------------------------- the model with the market as an input
+
+STACK_MIN_LINES = 5000
+
+
+def _logit(p):
+    p = np.clip(np.asarray(p, float), 1e-3, 1 - 1e-3)
+    return np.log(p / (1 - p))
+
+
+def stack_features(r: pd.DataFrame) -> pd.DataFrame:
+    """What the line says next to what the model says, for each line offered.
+
+    - the market's chance and the model's (log-odds);
+    - the model's mean against the line, and the line against the player's last-10 average
+      (a line far from his average says the books expect a different role tonight);
+    - this book's line and chance against the other books' for the same prop.
+    All of it is known before tip-off."""
+    key = ["game_id", "player_id", "market"]
+    cons = r.groupby(key).agg(c_line=("line", "mean"), c_over=("market_over", "mean"), books=("book", "size"))
+    x = r.join(cons, on=key)
+    scale = np.sqrt(np.maximum(x["mean"], 1.0))
+    f = pd.DataFrame({
+        "market_lo": _logit(x["market_over"]), "model_lo": _logit(x["model_over"]),
+        "mean_gap": (x["mean"] - x["line"]) / scale, "l10_gap": (x["line"] - x["l10"]) / scale,
+        "book_line_gap": (x["line"] - x["c_line"]) / scale,
+        "book_chance_gap": _logit(x["market_over"]) - _logit(x["c_over"]),
+        "books": np.log(x["books"])}, index=r.index)
+    for m in MARKETS:
+        f[f"is_{m}"] = (r["market"] == m).astype(float)
+    return f
+
+
+BOOK_GAPS = ("book_line_gap", "book_chance_gap", "books")
+
+
+def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: tuple = ()) -> pd.DataFrame:
+    """The same lines with the chances of a model that also reads the market.
+
+    Walk-forward again: the lines of each window are predicted by a logistic regression
+    trained only on the lines of earlier windows (outcomes known by then). Windows before
+    min_lines lines exist are left out. Returns the rows scored, with p_over, p_under,
+    model_over and EV replaced by the stacked model's."""
+    from sklearn.linear_model import LogisticRegression
+    feats = stack_features(r).drop(columns=list(drop))
+    out = []
+    for w in sorted(r["window"].unique()):
+        past = (r["window"] < w) & (r["result"] != 0)
+        if past.sum() < min_lines:
+            continue
+        lr = LogisticRegression(C=1.0, max_iter=2000).fit(feats[past], (r.loc[past, "result"] == 1).astype(int))
+        cur = r["window"] == w
+        q = lr.predict_proba(feats[cur])[:, 1]
+        g = r[cur].copy()
+        live = 1 - g["p_push"].to_numpy()
+        g["p_over"], g["p_under"], g["model_over"] = q * live, (1 - q) * live, q
+        g["ev_over"] = g["p_over"] * (g["over_odds"] - 1) - g["p_under"]
+        g["ev_under"] = g["p_under"] * (g["under_odds"] - 1) - g["p_over"]
+        out.append(g)
+        if log:
+            log.info("stacked window %s: trained on %d lines, %d predicted", pd.Timestamp(w).date(), past.sum(), len(g))
+    return pd.concat(out) if out else r.iloc[0:0]
+
+
+def diagnose(r: pd.DataFrame, log=None) -> str:
+    """Where a stacked model's return comes from, before believing it.
+
+    Variants: without the book-against-book features; the market and those features only
+    (no model). And a rule with no model at all: bet the side a book's line leaves open
+    against the other books (Over where its line is lowest by 1+, Under where highest)."""
+    out = ["| variant | slice | lines | Brier diff | bets EV>5% | ROI | 95% interval |",
+           "| --- | --- | --- | --- | --- | --- | --- |"]
+
+    def row(name, st):
+        for sl, g in [("all", st), ("2026-27 (lines 2 min before tip)", st[st["season"] == 2027]),
+                      ("archive (before 2026-27)", st[st["season"] < 2027])]:
+            if g.empty:
+                continue
+            a, x = accuracy(g)["diff"], roi(bets(g, 0.05))
+            tail = f"{x['n']} | {_pct(x['roi'])} | {_pct(x['lo'])} to {_pct(x['hi'])}" if x["n"] else "0 | | "
+            out.append(f"| {name} | {sl} | {a[3]} | {a[0]:+.4f} | {tail} |")
+
+    model_only = ("market_lo", "model_lo", "mean_gap", "l10_gap")
+    row("all features", stacked(r))
+    row("no book-vs-book features", stacked(r, drop=BOOK_GAPS))
+    row("market + book-vs-book, no model", stacked(r, drop=tuple(c for c in model_only if c != "market_lo")))
+    # No model: the line that stands out from the other books'.
+    key = ["game_id", "player_id", "market"]
+    c = r.groupby(key)["line"].agg(["median", "size"])
+    x = r.join(c, on=key)
+    x = x[x["size"] >= 3]
+    gap = x["line"] - x["median"]
+    pick = x[gap.abs() >= 1].copy()
+    over = (gap[gap.abs() >= 1] < 0).to_numpy()
+    odds = np.where(over, pick["over_odds"], pick["under_odds"])
+    won = np.where(over, pick["result"] == 1, pick["result"] == -1)
+    pick["stake"] = 1.0
+    pick["profit"] = np.where(pick["result"] == 0, 0.0, np.where(won, odds - 1, -1.0))
+    out += ["", "Rule without a model: bet the line 1+ point away from the median of 3+ books. With clean,",
+            "simultaneous lines this should lose about the margin; a large gain means the lines are not",
+            "what could have been bet (a data problem), or one book is slow to move.", "",
+            "| slice | bets | ROI | 95% interval |", "| --- | --- | --- | --- |"]
+    for sl, g in [("all", pick)] + [(f"book={b}", gg) for b, gg in pick.groupby("book")] \
+            + [(f"season={k}", gg) for k, gg in pick.groupby("season")]:
+        if len(g) >= 30:
+            v, lo, hi = _boot(g, "profit", "stake")
+            out.append(f"| {sl} | {len(g)} | {_pct(v)} | {_pct(lo)} to {_pct(hi)} |")
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- measures
@@ -154,7 +277,8 @@ def roi(b: pd.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- storage and report
 
-def store(conn, run_id: str, r: pd.DataFrame, start: datetime, end: datetime, now: datetime) -> None:
+def store(conn, run_id: str, r: pd.DataFrame, start: datetime, end: datetime, now: datetime,
+          name: str = "market") -> None:
     ver = "+".join(sorted({version(PRODUCTION[m]) for m in MARKETS}))[:40]
     rows = []
     for m, g in [("all", r)] + list(r.groupby("market")):
@@ -171,8 +295,8 @@ def store(conn, run_id: str, r: pd.DataFrame, start: datetime, end: datetime, no
         conn.execute(
             """insert into nba.backtest_runs (run_id, model_name, model_version, from_date, to_date, window_days,
                                               started_at, finished_at, status, config_json)
-               values (%s, 'market', %s, %s, %s, %s, %s, %s, 'ok', %s)""",
-            (run_id, ver, start.date(), end.date(), STEP_DAYS, now, now,
+               values (%s, %s, %s, %s, %s, %s, %s, %s, 'ok', %s)""",
+            (run_id, name, ver, start.date(), end.date(), STEP_DAYS, now, now,
              json.dumps({"families": {m: PRODUCTION[m] for m in MARKETS}, "features": F.VERSION,
                          "lines": "last stored before tip-off, per book", "thresholds": THRESHOLDS})))
         with conn.cursor() as cur:
@@ -185,8 +309,8 @@ def _pct(x: float) -> str:
     return f"{100 * x:+.1f}%"
 
 
-def render(r: pd.DataFrame, start: datetime, end: datetime) -> str:
-    out = [f"Backtest against bookmakers' lines, {start.date()} to {end.date()}: {len(r)} lines, "
+def render(r: pd.DataFrame, start: datetime, end: datetime, title: str = "Backtest against bookmakers' lines") -> str:
+    out = [f"{title}, {start.date()} to {end.date()}: {len(r)} lines, "
            f"{r[['game_id', 'player_id', 'market']].drop_duplicates().shape[0]} player props, "
            f"{r['game_id'].nunique()} games. Production families: "
            + ", ".join(f"{m} {PRODUCTION[m]}" for m in MARKETS) + ".", "",

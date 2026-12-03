@@ -307,14 +307,17 @@ def test_owls_closing_lines_are_matched_to_our_games_and_box_score_players(tmp_p
                   {**row, "prop_type": "steals", "line": 1.5, "over_price": -110, "under_price": -110},
                   {**row, "book": "kalshi", "line": 20.5, "over_price": -110, "under_price": -110},
                   {**row, "player_name": "Somebody Else", "line": 9.5, "over_price": -110, "under_price": -110,
-                   "quality_flags": ["captured_after_start"]}]) \
+                   "quality_flags": ["captured_after_start"]},
+                  {**row, "book": "fanduel", "line": 20.5, "over_price": -110, "under_price": -110,
+                   "quality_flags": ["capture_clock_unknown"]},                    # quoted at an unknown time
+                  {**row, "book": "caesars", "line": 20.0, "over_price": -110, "under_price": -110}])  \
         .to_parquet(tmp_path / "player_props_closing__nba__2025-11.parquet")
     with connect() as c:
         c.autocommit = True
         first = owls.run(c, tmp_path, "owls-1")
         again = owls.run(c, tmp_path, "owls-2")
     assert first["games"] == 1 and first["stored"] == 1 and first["unmatched_players"] == 0
-    assert again["stored"] == 0
+    assert again["stored"] == 1                      # loading again replaces, never doubles
     rows = q("select game_id, player_id is not null, line, source, fetched_at from nba.odds_snapshots where source = 'owls'")
     assert rows == [(gid, True, 20.5, "owls", tip)]
 

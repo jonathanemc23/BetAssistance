@@ -1,8 +1,8 @@
 # EV Engine, stage 3: the model against bookmakers' closing lines
 
-Date: 2026-12-02. Status: built and tested; first result on a copy of the
-data (January 2025 to March 2026). The full run on the real database, from
-2022-23, follows once the historical lines are loaded there.
+Date: 2026-12-02. Status: done. Full run on the real database (backtest run
+`market-backtest-643c79d076bb`), from October 2023 (2022-23 only trains)
+to 2 December 2026.
 
 ## Data
 
@@ -36,7 +36,41 @@ at the lines the books offered:
   scored.
 - 95% intervals from a bootstrap of whole dates.
 
-## Result (copy of the data, 2025-01-01 to 2026-03-17)
+## Result on every season (real database)
+
+Loaded: 409,751 lines of 4,598 games (2 games not matched). Scored:
+247,667 lines, 122,433 player props, 3,277 games.
+
+| market | lines | Brier model | Brier market | model - market (95%) |
+| --- | --- | --- | --- | --- |
+| all | 247,667 | 0.2572 | 0.2469 | +0.0103 (+0.0090 to +0.0118) |
+| points | 88,813 | 0.2620 | 0.2491 | +0.0129 (+0.0110 to +0.0150) |
+| rebounds | 87,891 | 0.2539 | 0.2464 | +0.0075 (+0.0058 to +0.0094) |
+| assists | 70,963 | 0.2554 | 0.2449 | +0.0106 (+0.0085 to +0.0122) |
+
+| bets where model EV was above | bets | hit rate | model's mean EV | real ROI (95%) |
+| --- | --- | --- | --- | --- |
+| 0% | 183,262 | 51.9% | +17.1% | -2.6% (-3.4% to -1.9%) |
+| 5% | 140,283 | 52.1% | +21.6% | -1.9% (-2.8% to -1.0%) |
+| 10% | 104,028 | 52.4% | +26.6% | -0.9% (-2.1% to +0.1%) |
+
+By market at EV above 10%: points -1.4% (-2.8% to +0.1%), rebounds +0.5%
+(-1.3% to +2.2%), assists -2.0% (-3.9% to +0.1%).
+
+By book (EV above 5%): BetMGM +2.4% (+0.5% to +4.7%), DraftKings -2.5%,
+ESPN BET -2.9%, FanDuel -4.1%, Caesars -4.2%, Pinnacle -4.2%.
+
+By season (EV above 5%): 2023-24 -2.1%, 2024-25 -2.8%, 2025-26 -5.4%,
+2026-27 so far +2.5% (+0.1% to +4.9%; lines two minutes before tip-off,
+Brier equal to the market's).
+
+Reading: the market is more accurate overall, and betting the model's
+positive EV loses. Two slices come out positive, BetMGM and this season,
+but 10 slices were looked at, so one or two crossing zero is expected by
+chance; neither is evidence of an edge. They are worth following forward
+with the daily odds, not acting on.
+
+## First result (copy of the data, 2025-01-01 to 2026-03-17)
 
 43,922 lines, 34,779 player props, 1,099 games.
 
@@ -97,3 +131,42 @@ Add the repository secret `OWLS_URLS` with the content of urls.txt (the
 download links, which carry a private token), then Actions > NBA data >
 Run workflow, mode `owls-import`, and then mode `market-backtest` for the
 result on every season.
+
+## The model that also reads the market
+
+A logistic regression on top of the model, walk-forward over the lines
+(trained only on lines of earlier windows): the market's chance, the
+model's chance, the model's mean and the player's last-10 average against
+the line, and this book's line and chance against the other books'.
+
+First run: +14.5% per unit at EV above 5%. Too good, and it was bad data:
+- A rule with no model ("bet the line 1+ point away from the other books'")
+  made +21.7%, +42% at BetMGM. BetMGM's 2026-27 lines include impossible
+  values (Rudy Gobert at 20.5 points where four books had 10.5; Stephon
+  Castle at 1.5 where the rest had 17.5); its outlier lines "won" 83%.
+- Captures from March and April 2026 with no reliable clock may have been
+  taken after tip-off.
+
+Fixes: the import skips rows whose quote time can't be known and whole-number
+lines with no known push rule; the backtest leaves out a line more than 2
+points and 25% from the median of 3+ books (9,608 lines), and prints the
+no-model rule as a check (it should lose about the margin).
+
+Clean run, BetMGM left out (147,729 lines; the no-model rule now loses
+-3.2%, as it should):
+
+| | lines or bets | Brier (market 0.2471) or ROI (95%) |
+| --- | --- | --- |
+| Accuracy | 147,729 lines | 0.2466, difference -0.0004 (-0.0006 to -0.0002) |
+| EV above 0% | 19,367 bets | +1.0% (-0.7% to +2.6%) |
+| EV above 5% | 1,575 bets | +5.3% (+0.5% to +10.4%) |
+| EV above 5%, 2026-27 only (lines two minutes before tip-off) | 738 bets | -1.1% (-7.2% to +4.8%) |
+| EV above 5%, archive (2023-24 to 2025-26) | 837 bets | +10.9% (+3.8% to +18.6%) |
+
+Reading: reading the market makes the model as accurate as the market and a
+little better (the interval of the Brier difference stays below zero), which
+the model alone was not. Its bets above 5% EV are few (about 1.5 a day) and
+come out positive overall, but not on the cleanest, best-timed lines
+(2026-27), and the archive's quote times are unknown. A possible small edge,
+not a demonstrated one: it has to be followed forward with our own daily
+odds before any claim.

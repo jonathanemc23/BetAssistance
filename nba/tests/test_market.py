@@ -14,7 +14,7 @@ class _F:
 
 
 def _test_rows(y):
-    return pd.DataFrame({"game_id": ["g1", "g2"], "player_id": ["p1", "p1"], "y_points": y, "season": [2026, 2026],
+    return pd.DataFrame({"game_id": ["g1", "g2"], "player_id": ["p1", "p1"], "y_points": y, "points_l10": [20.0, 20.0], "season": [2026, 2026],
                          "tipoff_at": pd.to_datetime(["2026-01-02T00:00Z", "2026-01-04T00:00Z"])})
 
 
@@ -67,3 +67,31 @@ def test_the_main_line_is_the_marked_one_or_the_most_even_two_sided_rung():
                          {**base, "book": "pin", "line": 18.5, "over_price": -400, "under_price": 280, "is_main": True}])
     m = owls.main_rungs(rows).set_index("book")["line"].to_dict()
     assert m == {"dk": 20.5, "pin": 18.5}           # fd had only an alternate rung priced
+
+
+def test_the_model_that_reads_the_market_learns_only_from_earlier_windows():
+    rng = np.random.default_rng(5)
+    n = 9000
+    w = np.repeat(pd.to_datetime(["2025-01-01", "2025-02-01", "2025-03-01"]), n // 3)
+    truth = rng.uniform(0.35, 0.65, n)
+    r = pd.DataFrame({"game_id": [f"g{i // 6}" for i in range(n)], "player_id": [f"p{i // 3}" for i in range(n)],
+                      "market": "points", "book": np.tile(["a", "b", "c"], n // 3), "window": w,
+                      "date": w.date, "line": 20.5, "mean": 20.0, "l10": 20.0,
+                      "market_over": truth, "model_over": rng.uniform(0.1, 0.9, n), "p_push": 0.0,
+                      "over_odds": 1.9, "under_odds": 1.9})
+    r["result"] = np.where(rng.random(n) < truth, 1, -1)
+    st = M.stacked(r, min_lines=2000)
+    assert set(st["window"]) == {w[n // 3], w[-1]}      # the first window has nothing earlier to learn from
+    a = M.accuracy(st)
+    # the model here is noise: the stacked model learns to follow the market, so it is about as good
+    assert abs(a["diff"][0]) < 0.003
+    assert np.allclose(st["p_over"] + st["p_under"], 1)
+
+
+def test_a_line_far_from_every_other_book_is_left_out_as_a_data_error():
+    l = pd.DataFrame({"game_id": "g", "player_id": "p", "market": "points", "book": list("abcde"),
+                      "line": [10.5, 10.5, 11.5, 20.5, 10.5]})
+    kept, dropped = M.clean(l)
+    assert dropped == 1 and kept["book"].tolist() == ["a", "b", "c", "e"]
+    two = l.iloc[:4:3]                              # with two books there is no majority to go by
+    assert M.clean(two)[1] == 0
