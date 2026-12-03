@@ -366,6 +366,8 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
                  "is_points", "is_rebounds", "is_assists"]
         st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0}
         M.store_stacker(c, st, now - timedelta(days=1))
+        dry = P.run(c, now, "picks-dry", dry=True)
+        assert dry["picks"] == 1 and dry["stored"] == 0 and not q("select 1 from nba.picks")
         res = P.run(c, now, "picks-1")
     assert res["picks"] == 1 and res["left_out"] == 1                # mgm's line is a data error
     side, ln, prob, model_prob, mn, book, odds, ev = q(

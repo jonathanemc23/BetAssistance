@@ -15,10 +15,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily, backfill, report, features, backtest, owls-import or market-backtest'
+        description: 'daily, backfill, report, features, backtest, owls-import, market-backtest or picks-check'
         default: backfill
         type: choice
-        options: [daily, backfill, report, features, backtest, owls-import, market-backtest]
+        options: [daily, backfill, report, features, backtest, owls-import, market-backtest, picks-check]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
@@ -76,6 +76,9 @@ jobs:
       - name: The day's candidate lines
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine picks
+      - name: Check of the day's lines (stores nothing)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'picks-check'
+        run: python -m nba_engine picks --dry-run --hours 48
       - name: Historical load
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill'
         env:

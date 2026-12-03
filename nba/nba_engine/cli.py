@@ -192,14 +192,14 @@ def cmd_backtest(s: Settings, log, run_id: str, start: date | None, end: date | 
     return 0
 
 
-def cmd_picks(s: Settings, log, run_id: str, hours: int) -> int:
+def cmd_picks(s: Settings, log, run_id: str, hours: int, dry: bool = False) -> int:
     if not _need_db(s, log):
         return 1
     from .db import connect
     from .picks import run
     with connect(s.database_url) as conn:
         conn.autocommit = True
-        summary = run(conn, datetime.now(timezone.utc), run_id, hours)
+        summary = run(conn, datetime.now(timezone.utc), run_id, hours, dry=dry)
     log.info("picks %s", summary)
     print(summary)
     return 0
@@ -331,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     od.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     pk = sub.add_parser("picks")
     pk.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
+    pk.add_argument("--dry-run", action="store_true", help="print the check of the day's lines; store nothing")
     ow = sub.add_parser("owls-import")
     ow.add_argument("dir", help="folder with the downloaded Parquet files")
     mb = sub.add_parser("market-backtest")
@@ -360,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
     if args.cmd == "picks":
-        return cmd_picks(s, log, run_id, args.hours)
+        return cmd_picks(s, log, run_id, args.hours, args.dry_run)
     if args.cmd == "owls-import":
         return cmd_owls_import(s, log, run_id, args.dir)
     if args.cmd == "market-backtest":
