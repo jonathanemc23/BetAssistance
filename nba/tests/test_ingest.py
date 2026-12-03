@@ -356,7 +356,9 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
         pid, mean = c.execute("select player_id, mean from nba.predictions where game_id = 'g_next'"
                               " and market = 'points' order by mean desc limit 1").fetchone()
         line = float(np.floor(mean)) + 0.5
-        for book, lo, o, u in (("dk", line, 1.9, 1.9), ("fd", line, 2.05, 1.75), ("mgm", line + 30, 1.9, 1.9)):
+        for book, lo, o, u in (("dk", line, 1.9, 1.9), ("fd", line, 2.05, 1.75), ("mgm", line + 30, 1.9, 1.9),
+                               # a prediction market the stacker never saw: left out
+                               ("polymarket_us", line - 5, 6.0, 6.0)):
             c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
                              over_price, under_price, source, source_event_id, fetched_at, run_id)
                          values ('g_next', %s, 'x', 'points', %s, %s, %s, %s, 'propline', 'e', %s, 'r')""",
@@ -364,7 +366,8 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
         # A stacker that follows the model alone (only model_lo matters).
         feats = ["market_lo", "model_lo", "mean_gap", "l10_gap", "book_line_gap", "book_chance_gap", "books",
                  "is_points", "is_rebounds", "is_assists"]
-        st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0}
+        st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0,
+              "books": ["dk", "fd", "mgm"]}
         M.store_stacker(c, st, now - timedelta(days=1))
         dry = P.run(c, now, "picks-dry", dry=True)
         assert dry["picks"] == 1 and dry["stored"] == 0 and not q("select 1 from nba.picks")

@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from . import market as M
+from .owls import BOOKS
 
 log = logging.getLogger("nba.picks")
 
@@ -148,7 +149,6 @@ def check(r: pd.DataFrame, st: dict, picks: pd.DataFrame) -> str:
     each prop, how far books' lines are from each other, which features move the chance, and
     the picks with the highest EV. Printed by `picks --dry-run`; no odds are stored or shown
     beyond the model's own numbers."""
-    from . import market as M
     key = ["game_id", "player_id", "market"]
     f = M.stack_features(r)[st["features"]]
     contrib = (f * np.asarray(st["coef"])).abs().mean().sort_values(ascending=False)
@@ -182,10 +182,20 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     c = candidates(conn, now, hours)
     if c.empty:
         return {"picks": 0, "lines": 0}
+    # Only the sportsbooks the stacker learned from: PropLine also lists exchanges, prediction
+    # markets and pick'em sites, whose prices aren't a book's and whose count would put the
+    # books feature far outside what was learned.
+    known = set(st.get("books") or BOOKS)
+    seen = c["book"].value_counts()
+    c = c[c["book"].isin(known)].reset_index(drop=True)
+    if c.empty:
+        return {"picks": 0, "lines": 0, "reason": "no line from a known sportsbook"}
     c, dropped = M.clean(c)
     scored = score(c, st)
     picks = choose(scored)
     if dry:
+        print("Books in the day's lines (kept: *): "
+              + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
         print(check(scored, st, picks))
         return {"lines": len(c), "left_out": dropped, "picks": len(picks), "stored": 0, "stacker": ver}
     rows = [(p.game_id, p.player_id, p.market, p.side, float(p.line), float(p.prob), float(p.prob_push),
