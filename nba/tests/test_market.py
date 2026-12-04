@@ -95,3 +95,22 @@ def test_a_line_far_from_every_other_book_is_left_out_as_a_data_error():
     assert dropped == 1 and kept["book"].tolist() == ["a", "b", "c", "e"]
     two = l.iloc[:4:3]                              # with two books there is no majority to go by
     assert M.clean(two)[1] == 0
+
+
+def test_picks_take_the_line_most_books_quote_not_the_one_that_stands_out():
+    import pandas as pd
+    from nba_engine import picks as P
+    row = dict(game_id="g", player_id="p", market="rebounds", p_push=0.0, model_over=0.5, prediction_id=1,
+               fetched_at=None)
+    r = pd.DataFrame([
+        {**row, "book": "a", "line": 6.5, "over_odds": 1.9, "under_odds": 1.9, "market_over": 0.5, "q_over": 0.42},
+        {**row, "book": "b", "line": 6.5, "over_odds": 1.85, "under_odds": 2.0, "market_over": 0.52, "q_over": 0.44},
+        # One book a point higher: its under looks far likelier and its EV large, but it is not the line to beat.
+        {**row, "book": "c", "line": 7.5, "over_odds": 1.9, "under_odds": 1.9, "market_over": 0.5, "q_over": 0.25},
+    ])
+    old = P.choose_best_ev(r).iloc[0]
+    assert (old["line"], old["side"]) == (7.5, "under") and old["ev"] > 0.4
+    p = P.choose(r).iloc[0]
+    assert (p["line"], p["side"], p["book"], p["books"]) == (6.5, "under", "b", 2)
+    assert abs(p["prob"] - 0.57) < 1e-9 and abs(p["min_odds"] - 1 / 0.57) < 1e-9
+    assert abs(p["ev"] - (0.57 * 1.0 - 0.43)) < 1e-9

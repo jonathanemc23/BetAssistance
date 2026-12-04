@@ -185,7 +185,7 @@ def fit_stacker(r: pd.DataFrame) -> dict:
     feats = stack_features(s)
     lr = LogisticRegression(C=1.0, max_iter=2000).fit(feats, (s["result"] == 1).astype(int))
     return {"features": list(feats.columns), "coef": [float(c) for c in lr.coef_[0]],
-            "intercept": float(lr.intercept_[0]), "lines": int(len(s)),
+            "intercept": float(lr.intercept_[0]), "lines": int(len(s)), "books": sorted(s["book"].unique()),
             "from": str(min(s["date"])), "to": str(max(s["date"]))}
 
 

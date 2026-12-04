@@ -3,8 +3,9 @@
 For every player prop of the next games with bookmakers' odds stored, the
 model that also reads the market (market.fit_stacker, the production
 'stacker' in nba.models) gives the chance of each side at each book's line.
-The pick for the prop is the side and book with the highest EV; it is
-stored with its chance, the lowest odds worth taking (1 / chance), and what
+The pick for the prop is the likelier side of the line most books quote
+(the line to beat, whatever the book), with the best price found for it; it
+is stored with its chance, the lowest odds worth taking (1 / chance), and what
 the model alone and the books said, in nba.picks (insert-only: the latest
 row before tip-off is the pick of record, graded later against the box
 score).
@@ -27,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from . import market as M
+from .owls import BOOKS
 
 log = logging.getLogger("nba.picks")
 
@@ -87,8 +89,11 @@ def score(c: pd.DataFrame, st: dict) -> pd.DataFrame:
     return r
 
 
-def choose(r: pd.DataFrame) -> pd.DataFrame:
-    """Per prop, the side and book with the highest EV under the stacked chance."""
+def choose_best_ev(r: pd.DataFrame) -> pd.DataFrame:
+    """The first rule, kept for the check: per prop, the side and book with the highest EV.
+
+    It shops across books and lines, so it lands on the line that stands out from the other
+    books', where the model that reads the market moves the most: the EV it shows is inflated."""
     live = 1 - r["p_push"]
     ev_o = r["q_over"] * live * (r["over_odds"] - 1) - (1 - r["q_over"]) * live
     ev_u = (1 - r["q_over"]) * live * (r["under_odds"] - 1) - r["q_over"] * live
@@ -109,7 +114,66 @@ def choose(r: pd.DataFrame) -> pd.DataFrame:
     return x.drop_duplicates(["game_id", "player_id", "market"]).reset_index(drop=True)
 
 
-def run(conn, now: datetime, run_id: str, hours: int = HOURS) -> dict:
+def choose(r: pd.DataFrame) -> pd.DataFrame:
+    """Per prop, the line most books quote (the line to beat, whatever the book) and its likelier
+    side under the stacked chance; the best price for that side at that line, and its EV.
+
+    Ties between lines: the one whose odds are most even."""
+    key = ["game_id", "player_id", "market"]
+    r = r.assign(even=(r["market_over"] - 0.5).abs())
+    by_line = r.groupby(key + ["line"]).agg(k=("book", "size"), even=("even", "mean")).reset_index()
+    main = by_line.sort_values(key + ["k", "even", "line"], ascending=[True, True, True, False, True, True],
+                               kind="stable").drop_duplicates(key)
+    x = r.merge(main[key + ["line", "k"]], on=key + ["line"])
+    g = x.groupby(key)
+    q, model, mkt = g["q_over"].transform("mean"), g["model_over"].transform("mean"), g["market_over"].transform("mean")
+    over = q >= 0.5
+    x = x.assign(side=np.where(over, "over", "under"), prob=np.where(over, q, 1 - q),
+                 model_prob=np.where(over, model, 1 - model), market_prob=np.where(over, mkt, 1 - mkt),
+                 odds=np.where(over, x["over_odds"], x["under_odds"]))
+    live = 1 - x["p_push"]
+    x["ev"] = x["prob"] * live * (x["odds"] - 1) - (1 - x["prob"]) * live
+    x = x.sort_values(key + ["odds", "book"], ascending=[True, True, True, False, True], kind="stable")
+    x = x.drop_duplicates(key)
+    out = pd.DataFrame({
+        "game_id": x["game_id"], "player_id": x["player_id"], "market": x["market"], "side": x["side"],
+        "line": x["line"], "prob": x["prob"], "prob_push": x["p_push"], "model_prob": x["model_prob"],
+        "market_prob": x["market_prob"], "book": x["book"], "odds": x["odds"], "ev": x["ev"], "books": x["k"],
+        "prediction_id": x["prediction_id"], "odds_fetched_at": x["fetched_at"]})
+    out["min_odds"] = 1 / out["prob"]
+    return out.sort_values("prob", ascending=False, kind="stable").reset_index(drop=True)
+
+
+def check(r: pd.DataFrame, st: dict, picks: pd.DataFrame) -> str:
+    """What the day's lines look like to the model that reads the market: how many books quote
+    each prop, how far books' lines are from each other, which features move the chance, and
+    the picks with the highest EV. Printed by `picks --dry-run`; no odds are stored or shown
+    beyond the model's own numbers."""
+    key = ["game_id", "player_id", "market"]
+    f = M.stack_features(r)[st["features"]]
+    contrib = (f * np.asarray(st["coef"])).abs().mean().sort_values(ascending=False)
+    books = r.groupby(key)["book"].size()
+    lines = r.groupby(key)["line"].nunique()
+    old = choose_best_ev(r)
+    out = [f"{len(r)} lines, {len(books)} props, books per prop: "
+           + ", ".join(f"{k}: {v}" for k, v in books.value_counts().sort_index().items()),
+           f"props with more than one line among books: {int((lines > 1).sum())}",
+           f"best-EV rule (old): EV>5% on {(old['ev'] > .05).mean():.0%}, mean EV {old['ev'].mean():+.3f}, "
+           f"mean chance {old['prob'].mean():.3f}",
+           f"main-line rule (new): EV>5% on {(picks['ev'] > .05).mean():.0%}, mean EV {picks['ev'].mean():+.3f}, "
+           f"mean chance {picks['prob'].mean():.3f}",
+           "", "Mean |coef x feature| (what moves the chance, in log-odds):"]
+    out += [f"  {k}: {v:.3f}" for k, v in contrib.items()]
+    out += ["", "Old rule, highest EV: side line (main line) book odds | model market stacked | EV"]
+    main = picks.set_index(key)["line"]
+    for p in old.head(10).itertuples():
+        m = main.get((p.game_id, p.player_id, p.market))
+        out.append(f"  {p.market} {p.side} {p.line} ({m}) {p.book} {p.odds:.2f} | "
+                   f"{p.model_prob:.2f} {p.market_prob:.2f} {p.prob:.2f} | {p.ev:+.3f}")
+    return "\n".join(out)
+
+
+def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False) -> dict:
     s = stacker(conn)
     if s is None:
         log.warning("no production stacker yet (run market-backtest): no picks")
@@ -118,8 +182,22 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS) -> dict:
     c = candidates(conn, now, hours)
     if c.empty:
         return {"picks": 0, "lines": 0}
+    # Only the sportsbooks the stacker learned from: PropLine also lists exchanges, prediction
+    # markets and pick'em sites, whose prices aren't a book's and whose count would put the
+    # books feature far outside what was learned.
+    known = set(st.get("books") or BOOKS)
+    seen = c["book"].value_counts()
+    c = c[c["book"].isin(known)].reset_index(drop=True)
+    if c.empty:
+        return {"picks": 0, "lines": 0, "reason": "no line from a known sportsbook"}
     c, dropped = M.clean(c)
-    picks = choose(score(c, st))
+    scored = score(c, st)
+    picks = choose(scored)
+    if dry:
+        print("Books in the day's lines (kept: *): "
+              + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
+        print(check(scored, st, picks))
+        return {"lines": len(c), "left_out": dropped, "picks": len(picks), "stored": 0, "stacker": ver}
     rows = [(p.game_id, p.player_id, p.market, p.side, float(p.line), float(p.prob), float(p.prob_push),
              float(p.model_prob), float(p.market_prob), float(p.min_odds), p.book, float(p.odds), float(p.ev),
              int(p.books), int(p.prediction_id), ver, p.odds_fetched_at, now, run_id) for p in picks.itertuples()]
