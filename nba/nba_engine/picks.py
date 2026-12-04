@@ -173,6 +173,27 @@ def check(r: pd.DataFrame, st: dict, picks: pd.DataFrame) -> str:
     return "\n".join(out)
 
 
+def stored(conn, now: datetime, hours: int = HOURS, limit: int = 15) -> str:
+    """The picks of record already stored for the games still to start, the likeliest first per game."""
+    rows = conn.execute(
+        """select g.tipoff_at, a.abbreviation || ' @ ' || h.abbreviation, pl.name, x.market, x.side, x.line, x.prob,
+                  x.min_odds, x.book, x.odds, x.ev, x.books
+           from (select p.*, row_number() over (partition by p.game_id, p.player_id, p.market
+                                                order by p.created_at desc, p.id desc) rn
+                 from nba.picks p) x
+           join nba.games g using (game_id) join nba.players pl using (player_id)
+           join nba.teams h on h.team_id = g.home_team_id join nba.teams a on a.team_id = g.away_team_id
+           where x.rn = 1 and g.tipoff_at > %s and g.tipoff_at <= %s
+           order by g.tipoff_at, x.prob desc""", (now, now + timedelta(hours=hours))).fetchall()
+    out, seen = ["Stored picks of record, games still to start (likeliest first):"], {}
+    for t, m, name, mk, side, line, prob, mn, book, odds, ev, books in rows:
+        seen[m] = seen.get(m, 0) + 1
+        if seen[m] <= limit:
+            out.append(f"  {t:%Y-%m-%d %H:%M}Z {m} | {name} {mk} {side} {line} | chance {prob:.3f} min {mn:.2f} | "
+                       f"{book} {odds:.2f} ({books} books) EV {ev:+.3f}")
+    return "\n".join(out)
+
+
 def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False) -> dict:
     s = stacker(conn)
     if s is None:
@@ -194,6 +215,7 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     scored = score(c, st)
     picks = choose(scored)
     if dry:
+        print(stored(conn, now, hours) + "\n")
         print("Books in the day's lines (kept: *): "
               + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
         print(check(scored, st, picks))
