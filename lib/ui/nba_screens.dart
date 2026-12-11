@@ -896,6 +896,7 @@ class NbaPicksPage extends StatefulWidget {
 class _NbaPicksPageState extends State<NbaPicksPage> {
   final _legs = <int, NbaPick>{};
   bool _valueOnly = false;
+  bool _strongOnly = false;
 
   void _toggle(NbaPick p) {
     setState(() {
@@ -929,7 +930,11 @@ class _NbaPicksPageState extends State<NbaPicksPage> {
         build: (context, data, reload) {
           final theme = Theme.of(context);
           final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-          final shown = [for (final p in data.picks) if (!_valueOnly || p.ev > 0) p];
+          final shown = [
+            for (final p in data.picks)
+              if ((!_valueOnly || p.ev > 0) && (!_strongOnly || p.prob >= nbaStrongChance)) p
+          ];
+          final suggested = nbaSuggested(data.picks);
           return RefreshIndicator(
             onRefresh: reload,
             child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
@@ -941,7 +946,37 @@ class _NbaPicksPageState extends State<NbaPicksPage> {
                   child: Text(tr('Updated {when}', {'when': _when(data.updatedAt!)}), style: small),
                 ),
               const SizedBox(height: 8),
-              Wrap(spacing: 8, children: [
+              if (suggested.length >= 2)
+                Card(
+                  margin: const EdgeInsets.only(top: 8),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(tr('Suggested parlay'), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                      Text(tr('The likeliest lines of 60% or more, one per game when there are enough.'), style: small),
+                      const SizedBox(height: 6),
+                      for (final p in suggested)
+                        Text('${p.playerName} · ${_sideText(p.side, p.line)} ${_marketName(p.market).toLowerCase()} · ${_pct(p.prob)}',
+                            style: theme.textTheme.bodySmall),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: () => setState(() => _legs
+                            ..clear()
+                            ..addAll({for (final p in suggested) p.id: p})),
+                          child: Text(tr('Use this parlay')),
+                        ),
+                      ),
+                    ]),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 4, children: [
+                FilterChip(
+                  label: Text(tr('60% or more')),
+                  selected: _strongOnly,
+                  onSelected: (v) => setState(() => _strongOnly = v),
+                ),
                 FilterChip(
                   label: Text(tr('Only with value (EV > 0)')),
                   selected: _valueOnly,
@@ -1114,6 +1149,7 @@ class _NbaPicksRecordPageState extends State<NbaPicksRecordPage> {
         build: (context, r, reload) {
           String bucketName(String n) => switch (n) {
                 'all' => tr('All'),
+                'top5' => tr('Top 5 of each day'),
                 'ev>0' => 'EV > 0',
                 'ev>5%' => 'EV > 5%',
                 _ => NbaApi.markets.contains(n) ? _marketName(n) : n,

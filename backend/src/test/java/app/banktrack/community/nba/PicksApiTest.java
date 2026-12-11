@@ -143,6 +143,8 @@ class PicksApiTest {
                 .andExpect(jsonPath("$.byEv[0].voided").value(1))
                 .andExpect(jsonPath("$.byEv[0].hitRate").value(closeTo(0.5, 1e-9)))
                 .andExpect(jsonPath("$.byEv[0].roi").value(closeTo((0.9 - 1) / 3, 1e-4)))
+                .andExpect(jsonPath("$.byEv[1].name").value("top5"))
+                .andExpect(jsonPath("$.byEv[1].n").value(4))
                 .andExpect(jsonPath("$.byMarket[2].name").value("assists"))
                 .andExpect(jsonPath("$.byMarket[2].push").value(1))
                 .andExpect(jsonPath("$.backtest.roi").value(closeTo(0.053, 1e-9)))

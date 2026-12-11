@@ -348,6 +348,25 @@ void main() {
     expect(nbaParlay([p.picks[0], p.picks[3]]).related, isFalse);
   });
 
+  test('the suggested parlay takes the likeliest lines of 60% or more, one per game first', () {
+    NbaPick mk(int id, String game, String player, double prob, {bool past = false}) => NbaPick.fromJson({
+          ...pickJson(id, player, player, 'under', 4.5, prob, 1.8, past: past),
+          'gameId': game,
+          'result': null,
+        });
+    final picks = [
+      mk(1, 'g_a', 'p1', 0.66),
+      mk(2, 'g_a', 'p2', 0.65),
+      mk(3, 'g_b', 'p3', 0.61),
+      mk(4, 'g_c', 'p4', 0.59),
+      mk(5, 'g_d', 'p5', 0.70, past: true),
+      mk(6, 'g_a', 'p1', 0.62),
+    ];
+    expect([for (final p in nbaSuggested(picks)) p.id], [1, 3, 2]);
+    expect([for (final p in nbaSuggested(picks, size: 2)) p.id], [1, 3]);
+    expect(nbaSuggested([picks[3]]), isEmpty);
+  });
+
   testWidgets('the picks of the day: a parlay of up to 4, then the record', (tester) async {
     await open(tester, NbaGamesPage(api: api()));
     await tester.tap(find.byTooltip('Picks of the day'));
@@ -360,6 +379,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Bo Lane'), findsNothing);
     await tester.tap(find.text('Only with value (EV > 0)'));
+    await tester.pumpAndSettle();
+    // 60% or more leaves the 64% line and the 60% one already played.
+    await tester.tap(find.text('60% or more'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bo Lane'), findsNothing);
+    expect(find.text('Di Done · AAA'), findsOneWidget);
+    await tester.tap(find.text('60% or more'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Ann Star').first);
@@ -374,6 +400,7 @@ void main() {
     await tester.tap(find.text('Ann Star').last);
     await tester.pumpAndSettle();
     // A game already played can't be added; a 5th line is refused.
+    await tester.scrollUntilVisible(find.text('Di Done · AAA'), 200);
     await tester.tap(find.text('Di Done · AAA'));
     await tester.pumpAndSettle();
     expect(find.text('Parlay of 3: chance 20%'), findsOneWidget);

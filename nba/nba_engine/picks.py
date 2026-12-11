@@ -173,6 +173,62 @@ def check(r: pd.DataFrame, st: dict, picks: pd.DataFrame) -> str:
     return "\n".join(out)
 
 
+def stored(conn, now: datetime, hours: int = HOURS, limit: int = 15) -> str:
+    """The picks of record already stored for the games still to start, the likeliest first per game."""
+    rows = conn.execute(
+        """select g.tipoff_at, a.abbreviation || ' @ ' || h.abbreviation, pl.name, x.market, x.side, x.line, x.prob,
+                  x.min_odds, x.book, x.odds, x.ev, x.books, x.created_at
+           from (select p.*, row_number() over (partition by p.game_id, p.player_id, p.market
+                                                order by p.created_at desc, p.id desc) rn
+                 from nba.picks p) x
+           join nba.games g using (game_id) join nba.players pl using (player_id)
+           join nba.teams h on h.team_id = g.home_team_id join nba.teams a on a.team_id = g.away_team_id
+           where x.rn = 1 and g.tipoff_at > %s and g.tipoff_at <= %s
+           order by g.tipoff_at, x.prob desc""", (now, now + timedelta(hours=hours))).fetchall()
+    out, seen = ["Stored picks of record, games still to start (likeliest first):"], {}
+    for t, m, name, mk, side, line, prob, mn, book, odds, ev, books, at in rows:
+        seen[m] = seen.get(m, 0) + 1
+        if seen[m] <= limit:
+            out.append(f"  {t:%Y-%m-%d %H:%M}Z {m} | {name} {mk} {side} {line} | chance {prob:.3f} min {mn:.2f} | "
+                       f"{book} {odds:.2f} ({books} books) EV {ev:+.3f} | saved {at:%H:%M}Z")
+    return "\n".join(out)
+
+
+def record(conn, days: int = 30) -> str:
+    """The picks of record of final games, graded against the box score, per day and in all
+    (the same grading as the app's record page)."""
+    rows = conn.execute(
+        """with x as (select p.*, row_number() over (partition by p.game_id, p.player_id, p.market
+                                                     order by p.created_at desc, p.id desc) rn
+                      from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
+           select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
+                  case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
+                  pg.did_not_play
+           from x join nba.games g using (game_id)
+           left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
+           where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
+           order by 1""", (days,)).fetchall()
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "v", "dnp"])
+    if r.empty:
+        return "No graded picks yet."
+    void = r["v"].isna() | r["dnp"].fillna(True)
+    push = ~void & (r["v"] == r["line"])
+    won = ~void & ~push & ((r["v"] > r["line"]) == (r["side"] == "over"))
+    lost = ~void & ~push & ~won
+    r = r.assign(won=won, lost=lost, profit=np.where(won, r["odds"] - 1, np.where(lost, -1.0, 0.0)))
+    def line(name, g):
+        d = int(g.won.sum() + g.lost.sum())
+        return (f"  {name}: {d} decided, {int(g.won.sum())} won ({g.won.sum() / max(d, 1):.1%}), "
+                f"said {g.loc[g.won | g.lost, 'prob'].mean():.1%}, return {g.profit.sum() / max(d, 1):+.1%}")
+    out = ["Graded picks of record:", line("all", r)]
+    for lo, hi in ((0, .55), (.55, .6), (.6, .65), (.65, 1.01)):
+        out.append(line(f"chance {lo:.0%}-{min(hi, 1):.0%}", r[(r.prob >= lo) & (r.prob < hi)]))
+    out.append(line("top 5 per day", r.sort_values("prob", ascending=False).groupby("day").head(5)))
+    for day, g in r.groupby("day"):
+        out.append(line(str(day), g))
+    return "\n".join(out)
+
+
 def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False) -> dict:
     s = stacker(conn)
     if s is None:
@@ -194,6 +250,8 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     scored = score(c, st)
     picks = choose(scored)
     if dry:
+        print(record(conn) + "\n")
+        print(stored(conn, now, hours) + "\n")
         print("Books in the day's lines (kept: *): "
               + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
         print(check(scored, st, picks))

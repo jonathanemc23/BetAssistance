@@ -1347,4 +1347,9 @@ const esStrings = <String, String>{
   'Accuracy against the books: a little better.': 'Precisión frente a las casas: un poco mejor.',
   'Accuracy against the books: not better.': 'Precisión frente a las casas: no mejor.',
   'On the best-timed lines the return was not shown. The record above is the real test.': 'En las líneas mejor cronometradas la ganancia no se demostró. El registro de arriba es la prueba real.',
+  'Suggested parlay': 'Combinada sugerida',
+  'The likeliest lines of 60% or more, one per game when there are enough.': 'Las líneas más probables de 60% o más, una por partido cuando hay suficientes.',
+  'Use this parlay': 'Usar esta combinada',
+  '60% or more': '60% o más',
+  'Top 5 of each day': '5 primeras de cada día',
 };
