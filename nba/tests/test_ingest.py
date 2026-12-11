@@ -378,3 +378,71 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
     assert ln == line and abs(prob - model_prob) < 1e-6 and abs(mn - 1 / prob) < 1e-9
     assert (side, book) in {("over", "fd"), ("under", "dk")}         # the better price for the side taken
     assert abs(ev - ((prob * (odds - 1) - (1 - prob)) * (1 - q("select prob_push from nba.picks")[0][0]))) < 1e-9
+
+
+def test_the_injury_report_becomes_availability_reports_and_keeps_out_players_off_the_picks():
+    import json
+    from nba_engine import injuries as I
+    from nba_engine import market as M
+    from nba_engine import picks as P
+    from nba_engine.predict import run
+    load(FakeEspn())
+    tip = datetime(2025, 11, 22, 0, 30, tzinfo=timezone.utc)
+    now = datetime(2025, 11, 21, 15, tzinfo=timezone.utc)
+    with connect() as c:
+        c.autocommit = True
+        c.execute("""insert into nba.games (game_id, season, season_type, home_team_id, away_team_id, tipoff_at,
+                         status, source, fetched_at)
+                     values ('g_next', 2026, 'regular', 't_mem', 't_sac', %s, 'scheduled', 'test', %s)""", (tip, now))
+        team_sid = c.execute("select source_id from nba.external_ids where entity = 'team' and source = 'espn'"
+                             " and internal_id = 't_mem'").fetchone()[0]
+        (a, a_sid), (b, b_sid), (d, d_sid) = c.execute(
+            """select pg.player_id, x.source_id from nba.player_games pg
+               join nba.external_ids x on x.entity = 'player' and x.source = 'espn' and x.internal_id = pg.player_id
+               where pg.team_id = 't_mem' group by 1, 2 order by 1 limit 3""").fetchall()
+
+        def entry(sid, status, note, when=now):
+            return {"status": status, "shortComment": note, "date": when.strftime("%Y-%m-%dT%H:%MZ"),
+                    "athlete": {"displayName": "x", "links": [{"href": f"https://www.espn.com/nba/player/_/id/{sid}/x"}]}}
+        body = json.dumps({"injuries": [{"id": team_sid, "injuries": [
+            entry(a_sid, "Out", "He won't play Friday."),
+            entry(b_sid, "Day-To-Day", "He is doubtful for Friday's game."),
+            entry(d_sid, "Day-To-Day", "He is doubtful.", now - timedelta(days=5)),     # old note: not read
+            entry("999999", "Out", "Unknown player."),
+        ]}]})
+        listed = I.parse(body, now)
+        assert [(x.status, x.play_probability) for x in listed] == [
+            ("out", None), ("questionable", 0.25), ("questionable", None), ("out", None)]
+        res = I.store(c, listed, now)
+        assert (res["written"], res["unknown_players"]) == (3, 1)
+        assert I.store(c, listed, now + timedelta(minutes=30))["written"] == 0        # nothing changed
+        # Off the report later: available again.
+        res = I.store(c, listed[1:3], now + timedelta(hours=1))
+        assert (res["written"], res["cleared"]) == (0, 1)
+        st = q("""select status from nba.player_availability where player_id = %s and game_id = 'g_next'
+                  order by reported_at desc limit 1""", a)[0][0]
+        assert st == "available"
+        # Back out before the picks: a and b get no pick, d (questionable, default chance) does.
+        I.store(c, listed, now + timedelta(hours=2))
+        run(c, now + timedelta(hours=2, minutes=5), "pred-1")
+        later = now + timedelta(hours=3)
+        c.execute("""insert into nba.models (name, version, family, params_json, code_hash, trained_at, status)
+                     values ('points', 'v-inj', 'gbm', '{}', 'h', %s, 'retired')""", (now,))
+        for pid in (a, b, d):
+            c.execute("""insert into nba.predictions (player_id, game_id, market, model_name, model_version,
+                             predicted_at, as_of, mean, median, distribution, dist_params_json, pmf_json,
+                             features_json, data_quality, run_id)
+                         values (%s, 'g_next', 'points', 'points', 'v-inj', %s, %s, 10, 10, 'negbin_mixture', '{}',
+                                 '{"from":0,"p":[0.05,0.05,0.05,0.05,0.05,0.05,0.05,0.05,0.05,0.05,0.1,0.1,0.1,0.1,0.1]}',
+                                 '{}', 'high', 'r')""", (pid, later - timedelta(minutes=30), later - timedelta(minutes=30)))
+            for book, o, u in (("dk", 1.9, 1.9), ("fd", 1.95, 1.85)):
+                c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
+                                 over_price, under_price, source, source_event_id, fetched_at, run_id)
+                             values ('g_next', %s, 'x', 'points', %s, 9.5, %s, %s, 'propline', 'e', %s, 'r')""",
+                          (pid, book, o, u, later - timedelta(minutes=5)))
+        feats = ["market_lo", "model_lo", "mean_gap", "l10_gap", "book_line_gap", "book_chance_gap", "books",
+                 "is_points", "is_rebounds", "is_assists"]
+        M.store_stacker(c, {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats],
+                            "intercept": 0.0, "books": ["dk", "fd"]}, now)
+        cands = P.candidates(c, later)
+    assert set(cands["player_id"]) & {a, b, d} == {d}
