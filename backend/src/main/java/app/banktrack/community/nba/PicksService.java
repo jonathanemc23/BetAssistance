@@ -116,8 +116,19 @@ public class PicksService {
         Instant now = clock.instant();
         List<Pick> graded = jdbc.query(PICKS + " and g.status = 'final' order by g.tipoff_at, x.id",
                 (rs, i) -> pick(rs), ts(now.minus(Duration.ofDays(days))), ts(now));
-        List<Bucket> byEv = List.of(bucket("all", graded, p -> true), bucket("ev>0", graded, p -> p.ev() > 0),
-                bucket("ev>5%", graded, p -> p.ev() > 0.05));
+        // The likeliest 5 of each day (US Eastern date of tip-off), as the screen lists them.
+        Map<java.time.LocalDate, List<Pick>> byDay = new LinkedHashMap<>();
+        for (Pick p : graded) {
+            byDay.computeIfAbsent(p.tipoffAt().atZone(java.time.ZoneId.of("America/New_York")).toLocalDate(),
+                    d -> new ArrayList<>()).add(p);
+        }
+        java.util.Set<Long> top = new java.util.HashSet<>();
+        for (List<Pick> day : byDay.values()) {
+            day.stream().sorted(java.util.Comparator.comparingDouble(Pick::prob).reversed().thenComparingLong(Pick::id))
+                    .limit(5).forEach(p -> top.add(p.id()));
+        }
+        List<Bucket> byEv = List.of(bucket("all", graded, p -> true), bucket("top5", graded, p -> top.contains(p.id())),
+                bucket("ev>0", graded, p -> p.ev() > 0), bucket("ev>5%", graded, p -> p.ev() > 0.05));
         List<Bucket> byProb = List.of(bucket("50-55%", graded, p -> p.prob() < 0.55),
                 bucket("55-60%", graded, p -> p.prob() >= 0.55 && p.prob() < 0.60),
                 bucket("60-65%", graded, p -> p.prob() >= 0.60 && p.prob() < 0.65),

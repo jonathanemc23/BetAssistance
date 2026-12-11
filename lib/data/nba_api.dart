@@ -492,3 +492,28 @@ class NbaRecord {
     related: games.length < legs.length || players.length < legs.length,
   );
 }
+
+/// The chance from which the record shows the picks paying their way.
+const nbaStrongChance = 0.60;
+
+/// A suggested parlay: up to [size] lines of games still to start with a chance of at least
+/// [nbaStrongChance], the likeliest first, one per game while there are enough games.
+List<NbaPick> nbaSuggested(List<NbaPick> picks, {int size = 3, DateTime? now}) {
+  final t = now ?? DateTime.now();
+  final strong = [
+    for (final p in picks)
+      if (p.prob >= nbaStrongChance && p.result == null && p.tipoff.isAfter(t)) p
+  ]..sort((a, b) => b.prob.compareTo(a.prob));
+  final out = <NbaPick>[];
+  final games = <String>{};
+  for (final p in strong) {
+    if (out.length >= size) break;
+    if (games.add(p.gameId)) out.add(p);
+  }
+  // Fewer games than lines: fill with the next likeliest, other players only.
+  for (final p in strong) {
+    if (out.length >= size) break;
+    if (!out.contains(p) && out.every((o) => o.playerId != p.playerId)) out.add(p);
+  }
+  return out;
+}
