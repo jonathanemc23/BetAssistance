@@ -194,6 +194,41 @@ def stored(conn, now: datetime, hours: int = HOURS, limit: int = 15) -> str:
     return "\n".join(out)
 
 
+def record(conn, days: int = 30) -> str:
+    """The picks of record of final games, graded against the box score, per day and in all
+    (the same grading as the app's record page)."""
+    rows = conn.execute(
+        """with x as (select p.*, row_number() over (partition by p.game_id, p.player_id, p.market
+                                                     order by p.created_at desc, p.id desc) rn
+                      from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
+           select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
+                  case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
+                  pg.did_not_play
+           from x join nba.games g using (game_id)
+           left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
+           where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
+           order by 1""", (days,)).fetchall()
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "v", "dnp"])
+    if r.empty:
+        return "No graded picks yet."
+    void = r["v"].isna() | r["dnp"].fillna(True)
+    push = ~void & (r["v"] == r["line"])
+    won = ~void & ~push & ((r["v"] > r["line"]) == (r["side"] == "over"))
+    lost = ~void & ~push & ~won
+    r = r.assign(won=won, lost=lost, profit=np.where(won, r["odds"] - 1, np.where(lost, -1.0, 0.0)))
+    def line(name, g):
+        d = int(g.won.sum() + g.lost.sum())
+        return (f"  {name}: {d} decided, {int(g.won.sum())} won ({g.won.sum() / max(d, 1):.1%}), "
+                f"said {g.loc[g.won | g.lost, 'prob'].mean():.1%}, return {g.profit.sum() / max(d, 1):+.1%}")
+    out = ["Graded picks of record:", line("all", r)]
+    for lo, hi in ((0, .55), (.55, .6), (.6, .65), (.65, 1.01)):
+        out.append(line(f"chance {lo:.0%}-{min(hi, 1):.0%}", r[(r.prob >= lo) & (r.prob < hi)]))
+    out.append(line("top 5 per day", r.sort_values("prob", ascending=False).groupby("day").head(5)))
+    for day, g in r.groupby("day"):
+        out.append(line(str(day), g))
+    return "\n".join(out)
+
+
 def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False) -> dict:
     s = stacker(conn)
     if s is None:
@@ -215,6 +250,7 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     scored = score(c, st)
     picks = choose(scored)
     if dry:
+        print(record(conn) + "\n")
         print(stored(conn, now, hours) + "\n")
         print("Books in the day's lines (kept: *): "
               + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
