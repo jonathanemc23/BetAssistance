@@ -37,6 +37,12 @@ BASE_URL = "https://api.prop-line.com/v1"
 SPORT = "basketball_nba"
 MARKETS = {"player_points": "points", "player_rebounds": "rebounds", "player_assists": "assists"}
 DFS_BOOKS = {"prizepicks", "underdog", "pick6"}
+# Stored but not a sportsbook's price: exchanges and prediction markets (a quote, not a book's
+# line with its margin), pick'em sites (every pick near even money) and sweepstakes apps. Left out
+# of the market backtest, the stacker and the picks.
+NOT_SPORTSBOOKS = {"kalshi", "polymarket", "polymarket_us", "novig", "prophetx", "sporttrade",
+                   "dabble", "parlayplay", "sleeper", "dst_propbuilder", "betr_picks",
+                   "fliff", "sportzino", "rebet"}
 PARTIAL_PERIODS = {"q1", "q2", "q3", "q4", "h1", "h2"}
 MATCH_HOURS = 12
 SOURCE = "propline"

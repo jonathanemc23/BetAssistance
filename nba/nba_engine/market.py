@@ -35,6 +35,7 @@ from . import dists
 from . import features as F
 from .backtest import MIN_GAMES, STEP_DAYS, windows
 from .models import FAMILIES, version
+from .odds import NOT_SPORTSBOOKS
 from .predict import PRODUCTION
 
 MARKETS = ("points", "rebounds", "assists")
@@ -51,8 +52,9 @@ def closing_lines(conn) -> pd.DataFrame:
            where o.player_id is not null and o.over_price is not null and o.under_price is not null
              and o.fetched_at <= g.tipoff_at
            order by o.game_id, o.player_id, o.market, o.bookmaker, o.fetched_at desc, o.id desc""").fetchall()
-    return pd.DataFrame(rows, columns=["game_id", "player_id", "market", "book", "line", "over_odds", "under_odds",
-                                       "source"])
+    out = pd.DataFrame(rows, columns=["game_id", "player_id", "market", "book", "line", "over_odds", "under_odds",
+                                      "source"])
+    return out[~out["book"].isin(NOT_SPORTSBOOKS)].reset_index(drop=True)
 
 
 def clean(lines: pd.DataFrame) -> tuple[pd.DataFrame, int]:
