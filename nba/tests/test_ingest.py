@@ -334,6 +334,11 @@ def test_the_market_backtest_reads_the_last_line_before_tip_off():
             c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
                              over_price, under_price, source, source_event_id, fetched_at, run_id)
                          values (%s, %s, 'x', 'points', 'draftkings', %s, 1.9, 1.9, 'test', 'e', %s, 'r')""", (gid, pid, line, at))
+        # A pick'em site's even-money line is not a book's price: never in the backtest.
+        c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
+                         over_price, under_price, source, source_event_id, fetched_at, run_id)
+                     values (%s, %s, 'x', 'points', 'dabble', 19.5, 2.0, 2.0, 'test', 'e', %s, 'r')""",
+                  (gid, pid, tip - timedelta(minutes=5)))
         lines = M.closing_lines(c)
     assert lines[["game_id", "line"]].values.tolist() == [[gid, 21.5]]
 
@@ -357,7 +362,7 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
                               " and market = 'points' order by mean desc limit 1").fetchone()
         line = float(np.floor(mean)) + 0.5
         for book, lo, o, u in (("dk", line, 1.9, 1.9), ("fd", line, 2.05, 1.75), ("mgm", line + 30, 1.9, 1.9),
-                               # a prediction market the stacker never saw: left out
+                               # a prediction market: left out even where the stacker's lines had it
                                ("polymarket_us", line - 5, 6.0, 6.0)):
             c.execute("""insert into nba.odds_snapshots (game_id, player_id, player_name, market, bookmaker, line,
                              over_price, under_price, source, source_event_id, fetched_at, run_id)
@@ -367,7 +372,7 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
         feats = ["market_lo", "model_lo", "mean_gap", "l10_gap", "book_line_gap", "book_chance_gap", "books",
                  "is_points", "is_rebounds", "is_assists"]
         st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0,
-              "books": ["dk", "fd", "mgm"]}
+              "books": ["dk", "fd", "mgm", "polymarket_us"]}
         M.store_stacker(c, st, now - timedelta(days=1))
         dry = P.run(c, now, "picks-dry", dry=True)
         assert dry["picks"] == 1 and dry["stored"] == 0 and not q("select 1 from nba.picks")

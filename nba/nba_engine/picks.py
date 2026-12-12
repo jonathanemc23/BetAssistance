@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from . import market as M
+from .odds import NOT_SPORTSBOOKS
 from .owls import BOOKS
 
 log = logging.getLogger("nba.picks")
@@ -249,7 +250,7 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     # Only the sportsbooks the stacker learned from: PropLine also lists exchanges, prediction
     # markets and pick'em sites, whose prices aren't a book's and whose count would put the
     # books feature far outside what was learned.
-    known = set(st.get("books") or BOOKS)
+    known = set(st.get("books") or BOOKS) - NOT_SPORTSBOOKS
     seen = c["book"].value_counts()
     c = c[c["book"].isin(known)].reset_index(drop=True)
     if c.empty:
