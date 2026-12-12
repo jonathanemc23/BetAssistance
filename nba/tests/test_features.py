@@ -91,7 +91,15 @@ def test_changing_the_future_changes_no_earlier_feature(data):
     tg2.loc[tl, "points"] = rng.integers(60, 160, int(tl.sum()))
     x2 = F.build(games, pg2, tg2)
     before = x["tipoff_at"] <= cut
-    pd.testing.assert_frame_equal(x[before].reset_index(drop=True), x2[before].reset_index(drop=True))
+    rest = [c for c in x.columns if c not in F.ABSENCE_FEATURES]
+    pd.testing.assert_frame_equal(x.loc[before, rest].reset_index(drop=True), x2.loc[before, rest].reset_index(drop=True))
+    # The one exception: who sits out tonight is known before tipoff (the injury report), so the
+    # absence features read the same game's absences. With those kept, nothing earlier moves.
+    tip = pg2["game_id"].map(games.set_index("game_id")["tipoff_at"])
+    pg3 = pg2.copy()
+    pg3.loc[tip <= cut, "did_not_play"] = pg.loc[tip <= cut, "did_not_play"]
+    x3 = F.build(games, pg3, tg2)
+    pd.testing.assert_frame_equal(x[before].reset_index(drop=True), x3[before].reset_index(drop=True))
     # ...and the later rows did change, so the test can see a leak.
     assert not x[~before]["points_l5"].equals(x2[~before]["points_l5"])
 
@@ -162,3 +170,19 @@ def test_a_players_first_game_has_no_history(data):
     first = x[x.games_played == 0]
     assert len(first)
     assert first[["minutes_l5", "points_season", "days_since_last_game"]].isna().all().all()
+
+
+def test_absences_add_up_rotation_teammates_out_of_tonight():
+    x = pd.DataFrame({
+        "game_id": ["g"] * 5 + ["h"], "team_id": ["A", "A", "A", "B", "A", "A"],
+        "absent": [True, True, False, True, True, False],
+        "minutes_ewm": [30.0, 10.0, 25.0, 35.0, 28.0, 30.0],
+        "missed_team_games": [0, 0, 0, 0, 12, 0],
+        "points_l10": [20.0, 5.0, 12.0, 25.0, 18.0, 20.0], "rebounds_l10": [8.0, 2.0, 4.0, 9.0, 6.0, 8.0],
+        "assists_l10": [3.0, 1.0, 5.0, 7.0, 2.0, 3.0], "starter_l10": [1.0, 0.0, 1.0, 1.0, 1.0, 1.0]})
+    a = F.absences(x)
+    # Team A in game g misses only the 30-minute starter: the 10-minute man is not in the rotation,
+    # and the one out for 12 games is already priced into everyone's recent numbers.
+    assert a.loc[0].tolist() == [30.0, 20.0, 8.0, 3.0, 1.0] == a.loc[2].tolist()
+    assert a.loc[3].tolist() == [35.0, 25.0, 9.0, 7.0, 1.0]
+    assert a.loc[5].tolist() == [0.0] * 5

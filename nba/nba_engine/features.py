@@ -280,8 +280,9 @@ def _team_games_done_at(games: pd.DataFrame, team: pd.Series, at: pd.Series) -> 
 
 def targets_from_history(pg: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     """Every stored player line as a row to describe (for training and backtests)."""
-    t = pg[["game_id", "player_id", "team_id", "opponent_id", "home"]].merge(
-        games[["game_id", "season", "season_type", "tipoff_at"]], on="game_id")
+    t = pg[["game_id", "player_id", "team_id", "opponent_id", "home", "did_not_play"]].rename(
+        columns={"did_not_play": "absent"}).merge(games[["game_id", "season", "season_type", "tipoff_at"]], on="game_id")
+    t["absent"] = t["absent"].fillna(False).astype(bool)
     return t[t["season_type"].isin(SEASON_TYPES)].reset_index(drop=True)
 
 
@@ -358,10 +359,34 @@ def build(games: pd.DataFrame, pg: pd.DataFrame, tg: pd.DataFrame,
     x["playoffs"] = (x["season_type"] == "playoffs").astype(float)
     x["play_in"] = (x["season_type"] == "play-in").astype(float)
 
+    x = pd.concat([x, absences(x)], axis=1)
+
     times = x[["_p_at", "_team_at", "_opp_at", "_lg_at"]]
     x["as_of"] = times.max(axis=1)
     x = x.sort_values("_row").reset_index(drop=True)
     return x[KEYS + FEATURE_NAMES]
+
+
+ROTATION_MINUTES = 15.0   # a teammate whose absence moves minutes
+NEW_ABSENCE_GAMES = 3     # missed at most this many team games: the others' recent figures don't show it yet
+
+ABSENCE_FEATURES = ["team_out_min", "team_out_pts", "team_out_reb", "team_out_ast", "team_out_starters"]
+
+
+def absences(x: pd.DataFrame) -> pd.DataFrame:
+    """What the team is missing tonight: rotation teammates out of this game who played lately.
+
+    x["absent"] is who won't play: from the box score for past games (did not play), from the
+    injury report before an upcoming one (predict.py). A teammate out for weeks is left out of
+    the sums: the others' recent games already show his absence."""
+    absent = x["absent"].fillna(False).astype(bool) if "absent" in x else pd.Series(False, index=x.index)
+    new = absent & (x["minutes_ewm"] >= ROTATION_MINUTES) & (x["missed_team_games"].fillna(99) <= NEW_ABSENCE_GAMES)
+    parts = pd.DataFrame({
+        "team_out_min": x["minutes_ewm"].where(new, 0.0), "team_out_pts": x["points_l10"].where(new, 0.0),
+        "team_out_reb": x["rebounds_l10"].where(new, 0.0), "team_out_ast": x["assists_l10"].where(new, 0.0),
+        "team_out_starters": ((x["starter_l10"] >= 0.5) & new).astype(float)}, index=x.index).fillna(0.0)
+    key = [x["game_id"], x["team_id"]]
+    return parts.groupby(key).transform("sum")
 
 
 KEYS = ["game_id", "player_id", "team_id", "opponent_id", "season", "season_type", "tipoff_at", "as_of"]
@@ -378,6 +403,7 @@ FEATURE_NAMES = (
     + [f"team_{r}" for r in RATES] + [f"opp_{r}" for r in RATES] + ["team_season_games", "opp_season_games"]
     + ["lg_pace", "lg_rtg", "game_pace", "game_pace_rel", "opp_def_rel", "opp_reb_allowed_rel", "opp_ast_allowed_rel"]
     + ["home", "playoffs", "play_in"]
+    + ABSENCE_FEATURES
 )
 
 

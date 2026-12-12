@@ -132,13 +132,16 @@ def run(conn, now: datetime, run_id: str, hours: int = HORIZON_HOURS, log=None) 
     if up.empty:
         return summary
     targets = roster_targets(games, pg, up, now)
+    rep = reports(conn, up["game_id"].tolist(), now)
+    # Who is out tonight, as the injury report says: the teammates' missing minutes (features.absences).
+    out_now = set(zip(rep.loc[rep["status"] == "out", "player_id"], rep.loc[rep["status"] == "out", "game_id"]))
+    targets["absent"] = [(p, g) in out_now for p, g in zip(targets["player_id"], targets["game_id"])]
     x = F.build(games, pg, tg, targets=targets)
     # No history, no prediction; and only rotation players.
     x = x[(x["games_played"] >= 1) & (x["minutes_ewm"] >= MIN_MINUTES)].reset_index(drop=True)
     if leaks(x) or (x["as_of"] > pd.Timestamp(now)).any():
         raise RuntimeError("features use information from tip-off or later")
 
-    rep = reports(conn, up["game_id"].tolist(), now)
     x = x.merge(rep.rename(columns={"id": "report_id"}), on=["player_id", "game_id"], how="left")
     out = x["status"] == "out"
     summary["out"] = int(out.sum())
