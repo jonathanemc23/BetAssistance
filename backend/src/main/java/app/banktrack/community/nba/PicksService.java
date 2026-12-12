@@ -73,6 +73,14 @@ public class PicksService {
             left join nba.teams t on t.team_id = pg.team_id
             where x.rn = 1""";
 
+    private static final String WITHDRAWN = """
+             and not exists (select 1 from nba.player_availability a
+                             where a.game_id = x.game_id and a.player_id = x.player_id
+                               and a.reported_at > x.created_at
+                               and (a.status = 'out' or coalesce(a.play_probability, 1) < 0.5)
+                               and a.reported_at = (select max(b.reported_at) from nba.player_availability b
+                                                    where b.game_id = x.game_id and b.player_id = x.player_id))""";
+
     private static Pick pick(ResultSet rs) throws SQLException {
         String status = rs.getString(4), market = rs.getString(10), side = rs.getString(11);
         double line = rs.getDouble(12);
@@ -102,7 +110,9 @@ public class PicksService {
     public Picks upcoming(int hours) {
         if (hours < 1 || hours > 168) throw new ApiException(HttpStatus.BAD_REQUEST, "hours must be 1 to 168.");
         Instant now = clock.instant();
-        List<Pick> out = new ArrayList<>(jdbc.query(PICKS + " order by x.prob desc, x.id",
+        // A player reported out (or doubtful) after his pick was saved leaves the list; his pick, if it
+        // stays the pick of record, is graded void when he doesn't play.
+        List<Pick> out = new ArrayList<>(jdbc.query(PICKS + WITHDRAWN + " order by x.prob desc, x.id",
                 (rs, i) -> pick(rs), ts(now.minus(Duration.ofHours(4))), ts(now.plus(Duration.ofHours(hours)))));
         Instant updated = jdbc.query("select max(created_at) from nba.picks", rs -> rs.next() ? instant(rs, 1) : null);
         return new Picks(out, updated, NOTE);

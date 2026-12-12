@@ -63,10 +63,18 @@ def candidates(conn, now: datetime, hours: int = HOURS) -> pd.DataFrame:
                     p.id, p.game_id, p.player_id, p.market, p.mean, p.pmf_json, p.features_json
              from nba.predictions p
              where not p.backtest and p.pmf_json is not null and p.predicted_at <= %(now)s
-             order by p.game_id, p.player_id, p.market, p.predicted_at desc, p.id desc)
+             order by p.game_id, p.player_id, p.market, p.predicted_at desc, p.id desc),
+           reports as (
+             select distinct on (a.game_id, a.player_id) a.game_id, a.player_id, a.status, a.play_probability
+             from nba.player_availability a
+             where a.reported_at <= %(now)s
+             order by a.game_id, a.player_id, a.reported_at desc, a.id desc)
            select l.game_id, l.player_id, l.market, l.bookmaker, l.line, l.over_price, l.under_price, l.fetched_at,
                   p.id, p.mean, p.pmf_json, p.features_json
-           from lines l join preds p using (game_id, player_id, market)""",
+           from lines l join preds p using (game_id, player_id, market)
+           left join reports r using (game_id, player_id)
+           -- out, or unlikely to play (doubtful): no pick
+           where r.status is null or not (r.status = 'out' or coalesce(r.play_probability, 1) < 0.5)""",
         {"now": now, "until": now + timedelta(hours=hours)}).fetchall()
     return pd.DataFrame(rows, columns=["game_id", "player_id", "market", "book", "line", "over_odds", "under_odds",
                                        "fetched_at", "prediction_id", "mean", "pmf_json", "features_json"])

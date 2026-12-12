@@ -13,6 +13,8 @@
                     [--from D] [--to D] [--no-store]
   predict           distributions for the games in the next hours [--hours 36],
                     stored in nba.predictions
+  injuries          the league's injury report for the next games (ESPN), as
+                    availability reports in nba.player_availability
   odds              bookmakers' prop odds for the next games (PropLine,
                     PROPLINE_API_KEY), stored in nba.odds_snapshots
   picks             the day's candidate lines from the model that reads the
@@ -284,6 +286,22 @@ def cmd_predict(s: Settings, log, run_id: str, hours: int) -> int:
     return 0
 
 
+def cmd_injuries(s: Settings, log, run_id: str, hours: int) -> int:
+    """The league's injury report for the next games (ESPN), as availability reports."""
+    if not _need_db(s, log):
+        return 1
+    from .db import connect
+    from .http import PoliteGetter
+    from .injuries import run
+    get = PoliteGetter(pause=s.request_pause, timeout=s.request_timeout, retries=2)
+    with connect(s.database_url) as conn:
+        conn.autocommit = True
+        summary = run(conn, get, datetime.now(timezone.utc), hours)
+    log.info("injuries %s", summary)
+    print(summary)
+    return 0
+
+
 def cmd_odds(s: Settings, log, run_id: str, hours: int) -> int:
     """Snapshot bookmakers' prop odds for the next games (PropLine; needs PROPLINE_API_KEY)."""
     import os
@@ -327,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--to", dest="end", type=date.fromisoformat)
     bt.add_argument("--no-store", action="store_true", help="don't write models and metrics to the database")
     bt.add_argument("--families", type=lambda v: v.split(","), help="comma-separated, e.g. baseline,gbm,blend")
+    inj = sub.add_parser("injuries")
+    inj.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     od = sub.add_parser("odds")
     od.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     pk = sub.add_parser("picks")
@@ -360,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_odds(s, log, run_id, args.hours)
     if args.cmd == "predict":
         return cmd_predict(s, log, run_id, args.hours)
+    if args.cmd == "injuries":
+        return cmd_injuries(s, log, run_id, args.hours)
     if args.cmd == "picks":
         return cmd_picks(s, log, run_id, args.hours, args.dry_run)
     if args.cmd == "owls-import":

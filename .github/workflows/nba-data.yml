@@ -68,6 +68,9 @@ jobs:
       - name: Daily update
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine ingest
+      - name: The league's injury report
+        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        run: python -m nba_engine injuries
       - name: Predictions for the next games
         if: github.event_name == 'schedule' || inputs.mode == 'daily'
         run: python -m nba_engine predict

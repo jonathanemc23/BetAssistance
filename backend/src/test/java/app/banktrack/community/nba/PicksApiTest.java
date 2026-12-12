@@ -64,6 +64,7 @@ class PicksApiTest {
     @AfterAll
     void unload() {
         jdbc.update("delete from nba.picks where game_id in ('g_pk_past', 'g_pk_next')");
+        jdbc.update("delete from nba.player_availability where game_id = 'g_pk_next'");
         jdbc.update("delete from nba.predictions where game_id in ('g_pk_past', 'g_pk_next')");
         jdbc.update("delete from nba.player_games where game_id = 'g_pk_past'");
         jdbc.update("delete from nba.games where game_id in ('g_pk_past', 'g_pk_next')");
@@ -108,6 +109,15 @@ class PicksApiTest {
         pick("g_pk_past", "p_10", "points", "over", 9.5, 0.66, 1.8, before, pp);
         pick("g_pk_next", "p_7", "points", "over", 21.5, 0.57, 1.95, NOW.minus(1, ChronoUnit.HOURS), pn);
         pick("g_pk_next", "p_8", "assists", "under", 2.5, 0.64, 1.8, NOW.minus(1, ChronoUnit.HOURS), pn);
+        // Reported out after his pick was saved: off the list. Reported questionable before: stays.
+        pick("g_pk_next", "p_9", "rebounds", "over", 4.5, 0.7, 1.9, NOW.minus(2, ChronoUnit.HOURS), pn);
+        pick("g_pk_next", "p_10", "points", "over", 9.5, 0.5, 2.1, NOW.minus(1, ChronoUnit.HOURS), pn);
+        String report = """
+                insert into nba.player_availability (player_id, game_id, status, play_probability, note, source, reported_at)
+                values (?, 'g_pk_next', ?, ?, '', 'espn', ?)""";
+        jdbc.update(report, "p_9", "questionable", null, at(NOW.minus(3, ChronoUnit.HOURS)));
+        jdbc.update(report, "p_9", "out", null, at(NOW.minus(30, ChronoUnit.MINUTES)));
+        jdbc.update(report, "p_10", "questionable", null, at(NOW.minus(3, ChronoUnit.HOURS)));
         jdbc.update("""
                 insert into nba.backtest_runs (run_id, model_name, model_version, from_date, to_date, window_days,
                     started_at, finished_at, status, config_json)
@@ -121,13 +131,14 @@ class PicksApiTest {
     void upcomingPicksComeHighestChanceFirstWithTheirMinimumOdds() throws Exception {
         mvc.perform(as(get("/api/nba/picks").param("hours", "24")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.picks", hasSize(2)))
+                .andExpect(jsonPath("$.picks", hasSize(3)))
                 .andExpect(jsonPath("$.picks[0].playerName").value("Hal Lost"))
                 .andExpect(jsonPath("$.picks[0].prob").value(closeTo(0.64, 1e-9)))
                 .andExpect(jsonPath("$.picks[0].minOdds").value(closeTo(1 / 0.64, 1e-9)))
                 .andExpect(jsonPath("$.picks[0].matchup").value("DDD @ CCC"))
                 .andExpect(jsonPath("$.picks[0].result").value(nullValue()))
                 .andExpect(jsonPath("$.picks[1].side").value("over"))
+                .andExpect(jsonPath("$.picks[2].playerName").value("Jo Out"))
                 .andExpect(jsonPath("$.note").exists());
     }
 
