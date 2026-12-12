@@ -21,7 +21,7 @@ on:
         description: 'daily, backfill, report, features, backtest, owls-import, market-backtest or picks-check'
         default: backfill
         type: choice
-        options: [daily, backfill, report, features, backtest, owls-import, market-backtest, picks-check, diag]
+        options: [daily, backfill, report, features, backtest, owls-import, market-backtest, picks-check]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
@@ -148,22 +148,3 @@ jobs:
         run: |
           python -m nba_engine report | tee report.md
           { echo '## NBA data'; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"
-  diag:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'diag'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: projects/776908553634/locations/global/workloadIdentityPools/github/providers/github
-          service_account: github-deploy@betpilot-513404.iam.gserviceaccount.com
-      - uses: google-github-actions/setup-gcloud@v2
-      - name: Server errors, last 3 hours
-        run: |
-          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="banktrack" AND severity>=WARNING' \
-            --freshness=3h --limit=30 --format='value(timestamp,severity,textPayload)' | cut -c1-1500
-          echo ----
-          gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="banktrack" AND httpRequest.requestUrl:"/api/nba/"' \
-            --freshness=3h --limit=20 --format='value(timestamp,httpRequest.status,httpRequest.requestUrl,httpRequest.latency)'
