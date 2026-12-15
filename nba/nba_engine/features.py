@@ -370,7 +370,8 @@ def build(games: pd.DataFrame, pg: pd.DataFrame, tg: pd.DataFrame,
 ROTATION_MINUTES = 15.0   # a teammate whose absence moves minutes
 NEW_ABSENCE_GAMES = 3     # missed at most this many team games: the others' recent figures don't show it yet
 
-ABSENCE_FEATURES = ["team_out_min", "team_out_pts", "team_out_reb", "team_out_ast", "team_out_starters"]
+ABSENCE_FEATURES = ["team_out_min", "team_out_pts", "team_out_reb", "team_out_ast", "team_out_starters",
+                    "opp_out_min", "opp_out_pts", "opp_out_reb", "opp_out_ast", "opp_out_starters"]
 
 
 def absences(x: pd.DataFrame) -> pd.DataFrame:
@@ -386,7 +387,13 @@ def absences(x: pd.DataFrame) -> pd.DataFrame:
         "team_out_reb": x["rebounds_l10"].where(new, 0.0), "team_out_ast": x["assists_l10"].where(new, 0.0),
         "team_out_starters": ((x["starter_l10"] >= 0.5) & new).astype(float)}, index=x.index).fillna(0.0)
     key = [x["game_id"], x["team_id"]]
-    return parts.groupby(key).transform("sum")
+    own = parts.groupby(key).transform("sum")
+    # The same sums for the other team: a rival without its rebounder leaves rebounds to take.
+    team = parts.groupby(key).sum()
+    opp = pd.MultiIndex.from_arrays([x["game_id"], x["opponent_id"]])
+    theirs = team.reindex(opp).fillna(0.0).set_axis(x.index)
+    theirs.columns = ["opp" + c[len("team"):] for c in theirs.columns]
+    return pd.concat([own, theirs], axis=1)
 
 
 KEYS = ["game_id", "player_id", "team_id", "opponent_id", "season", "season_type", "tipoff_at", "as_of"]

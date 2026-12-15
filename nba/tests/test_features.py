@@ -172,17 +172,22 @@ def test_a_players_first_game_has_no_history(data):
     assert first[["minutes_l5", "points_season", "days_since_last_game"]].isna().all().all()
 
 
-def test_absences_add_up_rotation_teammates_out_of_tonight():
+def test_absences_add_up_rotation_players_out_of_tonight_on_both_sides():
     x = pd.DataFrame({
         "game_id": ["g"] * 5 + ["h"], "team_id": ["A", "A", "A", "B", "A", "A"],
+        "opponent_id": ["B", "B", "B", "A", "B", "C"],
         "absent": [True, True, False, True, True, False],
         "minutes_ewm": [30.0, 10.0, 25.0, 35.0, 28.0, 30.0],
         "missed_team_games": [0, 0, 0, 0, 12, 0],
         "points_l10": [20.0, 5.0, 12.0, 25.0, 18.0, 20.0], "rebounds_l10": [8.0, 2.0, 4.0, 9.0, 6.0, 8.0],
         "assists_l10": [3.0, 1.0, 5.0, 7.0, 2.0, 3.0], "starter_l10": [1.0, 0.0, 1.0, 1.0, 1.0, 1.0]})
     a = F.absences(x)
+    team, opp = F.ABSENCE_FEATURES[:5], F.ABSENCE_FEATURES[5:]
     # Team A in game g misses only the 30-minute starter: the 10-minute man is not in the rotation,
     # and the one out for 12 games is already priced into everyone's recent numbers.
-    assert a.loc[0].tolist() == [30.0, 20.0, 8.0, 3.0, 1.0] == a.loc[2].tolist()
-    assert a.loc[3].tolist() == [35.0, 25.0, 9.0, 7.0, 1.0]
-    assert a.loc[5].tolist() == [0.0] * 5
+    assert a.loc[0, team].tolist() == [30.0, 20.0, 8.0, 3.0, 1.0] == a.loc[2, team].tolist()
+    assert a.loc[3, team].tolist() == [35.0, 25.0, 9.0, 7.0, 1.0]
+    # ...and each side sees what the other one misses.
+    assert a.loc[0, opp].tolist() == [35.0, 25.0, 9.0, 7.0, 1.0]
+    assert a.loc[3, opp].tolist() == [30.0, 20.0, 8.0, 3.0, 1.0]
+    assert a.loc[5].tolist() == [0.0] * 10
