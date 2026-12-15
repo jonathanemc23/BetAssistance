@@ -377,6 +377,7 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
         dry = P.run(c, now, "picks-dry", dry=True)
         assert dry["picks"] == 1 and dry["stored"] == 0 and not q("select 1 from nba.picks")
         res = P.run(c, now, "picks-1")
+        assert "first pick of each prop" in P.clv(c, days=100000)
     assert res["picks"] == 1 and res["left_out"] == 1                # mgm's line is a data error
     side, ln, prob, model_prob, mn, book, odds, ev = q(
         "select side, line, prob, model_prob, min_odds, book, odds, ev from nba.picks")[0]

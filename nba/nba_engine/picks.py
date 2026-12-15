@@ -211,13 +211,14 @@ def record(conn, days: int = 30) -> str:
                                                      order by p.created_at desc, p.id desc) rn
                       from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
            select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
+                  x.market, x.books,
                   case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
                   pg.did_not_play
            from x join nba.games g using (game_id)
            left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
            where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
            order by 1""", (days,)).fetchall()
-    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "v", "dnp"])
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "v", "dnp"])
     if r.empty:
         return "No graded picks yet."
     void = r["v"].isna() | r["dnp"].fillna(True)
@@ -226,15 +227,84 @@ def record(conn, days: int = 30) -> str:
     lost = ~void & ~push & ~won
     r = r.assign(won=won, lost=lost, profit=np.where(won, r["odds"] - 1, np.where(lost, -1.0, 0.0)))
     def line(name, g):
-        d = int(g.won.sum() + g.lost.sum())
+        dec = g[g.won | g.lost]
+        d = len(dec)
+        # t: how many standard errors the hit rate is from what was said, and the return from zero.
+        gap = dec.won.astype(float) - dec.prob
+        t_hit = gap.mean() / (gap.std(ddof=1) / np.sqrt(d)) if d > 1 and gap.std(ddof=1) > 0 else float("nan")
+        t_ret = (dec.profit.mean() / (dec.profit.std(ddof=1) / np.sqrt(d))
+                 if d > 1 and dec.profit.std(ddof=1) > 0 else float("nan"))
         return (f"  {name}: {d} decided, {int(g.won.sum())} won ({g.won.sum() / max(d, 1):.1%}), "
-                f"said {g.loc[g.won | g.lost, 'prob'].mean():.1%}, return {g.profit.sum() / max(d, 1):+.1%}")
+                f"said {dec.prob.mean():.1%} (t {t_hit:+.1f}), return {g.profit.sum() / max(d, 1):+.1%} (t {t_ret:+.1f})")
     out = ["Graded picks of record:", line("all", r)]
     for lo, hi in ((0, .55), (.55, .6), (.6, .65), (.65, 1.01)):
         out.append(line(f"chance {lo:.0%}-{min(hi, 1):.0%}", r[(r.prob >= lo) & (r.prob < hi)]))
     out.append(line("top 5 per day", r.sort_values("prob", ascending=False).groupby("day").head(5)))
+    # Where the chance holds and where it doesn't: by market and side, by how low the line is,
+    # by how many books quote it.
+    for (m, sd), g in r.groupby(["market", "side"]):
+        out.append(line(f"{m} {sd}", g))
+    low = r["line"] <= 2.5
+    out.append(line("assists/rebounds line 2.5 or lower, under", r[low & (r.side == "under") & (r.market != "points")]))
+    out.append(line("assists/rebounds line 2.5 or lower, over", r[low & (r.side == "over") & (r.market != "points")]))
+    out.append(line("quoted by fewer than 6 books", r[r["books"] < 6]))
+    out.append(line("quoted by 6 or more books", r[r["books"] >= 6]))
+    strong = (r.prob >= .58) & (r["books"] >= 6)
+    out.append(line("chance 58%+ and 6+ books", r[strong]))
+    out.append(line("same, under", r[strong & (r.side == "under")]))
+    out.append(line("same, over", r[strong & (r.side == "over")]))
     for day, g in r.groupby("day"):
         out.append(line(str(day), g))
+    out += ["", clv(conn, days)]
+    return "\n".join(out)
+
+
+def clv(conn, days: int = 30) -> str:
+    """Closing line value: did the books move toward the model's side after it picked?
+
+    For the first pick of each prop (the model's earliest call) and for the pick of record, the
+    books' no-vig chance of the side taken when it was picked, against the same at the last
+    lines stored before tip-off (same line, sportsbooks only). Positive = the market moved our way.
+    Outcomes are noisy; prices are calmer, so this shows an edge (or its absence) much sooner."""
+    rows = conn.execute(
+        """with x as (select p.*, g.tipoff_at,
+                             row_number() over (partition by p.game_id, p.player_id, p.market
+                                                order by p.created_at, p.id) first_rn,
+                             row_number() over (partition by p.game_id, p.player_id, p.market
+                                                order by p.created_at desc, p.id desc) last_rn
+                      from nba.picks p join nba.games g using (game_id)
+                      where p.created_at < g.tipoff_at and g.tipoff_at < now()
+                        and g.tipoff_at > now() - make_interval(days => %s)),
+                c as (select distinct on (o.game_id, o.player_id, o.market, o.bookmaker, o.line)
+                             o.game_id, o.player_id, o.market, o.bookmaker, o.line, o.over_price, o.under_price,
+                             o.fetched_at
+                      from nba.odds_snapshots o join nba.games g using (game_id)
+                      where o.fetched_at <= g.tipoff_at and o.over_price > 1 and o.under_price > 1
+                        and g.tipoff_at > now() - make_interval(days => %s)
+                      order by o.game_id, o.player_id, o.market, o.bookmaker, o.line, o.fetched_at desc)
+           select x.first_rn = 1, x.last_rn = 1, x.side, x.market_prob, x.created_at, c.bookmaker,
+                  c.over_price, c.under_price, c.fetched_at
+           from x join c on c.game_id = x.game_id and c.player_id = x.player_id and c.market = x.market
+                        and c.line = x.line
+           where x.first_rn = 1 or x.last_rn = 1""", (days, days)).fetchall()
+    c = pd.DataFrame(rows, columns=["first", "last", "side", "then", "at", "book", "o", "u", "fetched"])
+    c = c[~c["book"].isin(NOT_SPORTSBOOKS)]
+    if c.empty:
+        return "Closing line value: no closing lines yet."
+    over = (1 / c["o"]) / (1 / c["o"] + 1 / c["u"])
+    c["close"] = np.where(c["side"] == "over", over, 1 - over)
+    c["moved"] = c["fetched"] > c["at"]
+    out = ["Closing line value (the books' chance of our side at the close minus when picked, in points):"]
+    for name, sel in (("first pick of each prop", c["first"]), ("pick of record", c["last"])):
+        g = c[sel].groupby(["at", "then", "side"], as_index=False).agg(close=("close", "mean"), moved=("moved", "max"))
+        g = g[g["moved"]]
+        v = (g["close"] - g["then"]) * 100
+        if len(v) < 2:
+            out.append(f"  {name}: too few with a later line")
+            continue
+        t = v.mean() / (v.std(ddof=1) / np.sqrt(len(v)))
+        out.append(f"  {name}: {len(v)} props with a later line, mean {v.mean():+.2f} points (t {t:+.1f}), "
+                   f"moved our way {(v > 0).mean():.0%}, against {(v < 0).mean():.0%}")
     return "\n".join(out)
 
 
