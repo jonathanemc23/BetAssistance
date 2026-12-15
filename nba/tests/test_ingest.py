@@ -374,9 +374,12 @@ def test_picks_take_the_best_side_and_book_for_each_prop_with_its_chance_and_min
         st = {"features": feats, "coef": [1.0 if f == "model_lo" else 0.0 for f in feats], "intercept": 0.0,
               "books": ["dk", "fd", "mgm", "polymarket_us"]}
         M.store_stacker(c, st, now - timedelta(days=1))
-        dry = P.run(c, now, "picks-dry", dry=True)
+        # dk and fd quote the main line: two books, fewer than the six a pick needs.
+        few = P.run(c, now, "picks-few")
+        assert few["picks"] == 0 and few["few_books"] == 1 and not q("select 1 from nba.picks")
+        dry = P.run(c, now, "picks-dry", dry=True, min_books=2)
         assert dry["picks"] == 1 and dry["stored"] == 0 and not q("select 1 from nba.picks")
-        res = P.run(c, now, "picks-1")
+        res = P.run(c, now, "picks-1", min_books=2)
         assert "first pick of each prop" in P.clv(c, days=100000)
     assert res["picks"] == 1 and res["left_out"] == 1                # mgm's line is a data error
     side, ln, prob, model_prob, mn, book, odds, ev = q(

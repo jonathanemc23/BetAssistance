@@ -34,6 +34,10 @@ from .owls import BOOKS
 log = logging.getLogger("nba.picks")
 
 HOURS = 36
+# A prop needs its main line quoted by this many sportsbooks to be picked: with fewer the market's
+# chance is noisier and the graded record was worse (fewer than 6: return -5.5%, t -2.0; 6 or
+# more: +3.2%, t +1.2, Dec 2-14 2026).
+MIN_BOOKS = 6
 
 
 def stacker(conn) -> tuple[str, dict] | None:
@@ -308,7 +312,8 @@ def clv(conn, days: int = 30) -> str:
     return "\n".join(out)
 
 
-def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False) -> dict:
+def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False,
+        min_books: int = MIN_BOOKS) -> dict:
     s = stacker(conn)
     if s is None:
         log.warning("no production stacker yet (run market-backtest): no picks")
@@ -328,13 +333,16 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
     c, dropped = M.clean(c)
     scored = score(c, st)
     picks = choose(scored)
+    few = int((picks["books"] < min_books).sum())
+    picks = picks[picks["books"] >= min_books].reset_index(drop=True)
     if dry:
         print(record(conn) + "\n")
         print(stored(conn, now, hours) + "\n")
         print("Books in the day's lines (kept: *): "
               + ", ".join(f"{b}{'*' if b in known else ''} {n}" for b, n in seen.items()) + "\n")
         print(check(scored, st, picks))
-        return {"lines": len(c), "left_out": dropped, "picks": len(picks), "stored": 0, "stacker": ver}
+        return {"lines": len(c), "left_out": dropped, "picks": len(picks), "few_books": few, "stored": 0,
+                "stacker": ver}
     rows = [(p.game_id, p.player_id, p.market, p.side, float(p.line), float(p.prob), float(p.prob_push),
              float(p.model_prob), float(p.market_prob), float(p.min_odds), p.book, float(p.odds), float(p.ev),
              int(p.books), int(p.prediction_id), ver, p.odds_fetched_at, now, run_id) for p in picks.itertuples()]
@@ -343,5 +351,6 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False)
             """insert into nba.picks (game_id, player_id, market, side, line, prob, prob_push, model_prob, market_prob,
                    min_odds, book, odds, ev, books, prediction_id, stacker_version, odds_fetched_at, created_at, run_id)
                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", rows)
-    return {"lines": len(c), "left_out": dropped, "picks": len(rows), "ev_above_5": int((picks["ev"] > 0.05).sum()),
+    return {"lines": len(c), "left_out": dropped, "picks": len(rows), "few_books": few,
+            "ev_above_5": int((picks["ev"] > 0.05).sum()),
             "stacker": ver}
