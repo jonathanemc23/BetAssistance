@@ -12,16 +12,20 @@ on:
   schedule:
     - cron: '0 11 * * *'   # 6-7 AM US Eastern, after the last game ends
     - cron: '0 22 * * *'   # 5-6 PM US Eastern, before the evening games
-    # Again just before the first tip-offs: GitHub often starts scheduled runs late, and the
-    # pick of record is the last one written before each game, at the latest lines.
-    - cron: '15 23 * * *'  # 6:15-7:15 PM US Eastern
+    # The pregame run: every 30 minutes until the night's last tip-off, the games starting within
+    # 2 hours again (injury report, predictions, odds, picks), so the pick of record, the last one
+    # before each game, is made with confirmed lineups. GitHub often starts scheduled runs hours
+    # late, so it starts early and a second schedule backs it up (it waits for the first, then
+    # ends at once if no game is left).
+    - cron: '30 21 * * *'  # 4:30-5:30 PM US Eastern
+    - cron: '30 0 * * *'   # 7:30-8:30 PM US Eastern
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily, backfill, report, features, backtest, owls-import, market-backtest or picks-check'
+        description: 'daily, pregame, backfill, report, features, backtest, owls-import, market-backtest or picks-check'
         default: backfill
         type: choice
-        options: [daily, backfill, report, features, backtest, owls-import, market-backtest, picks-check]
+        options: [daily, pregame, backfill, report, features, backtest, owls-import, market-backtest, picks-check]
       max_days:
         description: 'Backfill: most days in this run (empty = all)'
         required: false
@@ -66,22 +70,27 @@ jobs:
       - name: Check
         run: python -m nba_engine check
       - name: Daily update
-        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         run: python -m nba_engine ingest
       - name: The league's injury report
-        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         run: python -m nba_engine injuries
       - name: Predictions for the next games
-        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         run: python -m nba_engine predict
       - name: Bookmakers' odds for the next games
-        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         env:
           PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
         run: python -m nba_engine odds
       - name: The day's candidate lines
-        if: github.event_name == 'schedule' || inputs.mode == 'daily'
+        if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         run: python -m nba_engine picks
+      - name: Pregame rounds until the last tip-off
+        if: (github.event_name == 'schedule' && (github.event.schedule == '30 21 * * *' || github.event.schedule == '30 0 * * *')) || inputs.mode == 'pregame'
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: python -m nba_engine pregame
       - name: Check of the day's lines (stores nothing)
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'picks-check'
         run: python -m nba_engine picks --dry-run --hours 48

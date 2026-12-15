@@ -73,3 +73,44 @@ def test_expected_tables_match_the_migration():
     sql = "".join(f.read_text() for f in sorted(mig.glob("V*__nba*.sql")))
     for t in EXPECTED_TABLES:
         assert f"create table nba.{t} (" in sql, t
+
+
+def test_pregame_reruns_the_near_games_every_half_hour_until_the_last_tipoff(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from nba_engine import cli
+    t0 = datetime(2026, 12, 15, 22, tzinfo=timezone.utc)
+    tips = [t0 + timedelta(hours=2), t0 + timedelta(hours=3)]
+    now = [t0]
+    calls = []
+    monkeypatch.setattr(cli, "_need_db", lambda s, log: True)
+    monkeypatch.setattr(cli, "_next_tipoffs", lambda s, n, h: [t for t in tips if n < t <= n + timedelta(hours=h)])
+    for name in ("cmd_injuries", "cmd_predict", "cmd_odds", "cmd_picks"):
+        monkeypatch.setattr(cli, name, lambda s, log, run_id, hours, _n=name: calls.append((now[0], _n, hours)))
+
+    def boom(*a):
+        raise RuntimeError("odds down")
+    monkeypatch.setattr(cli, "cmd_odds", boom)                    # a failing step doesn't stop the rounds
+    sleep = lambda sec: now.__setitem__(0, now[0] + timedelta(seconds=sec))
+    import logging
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 270, sleep=sleep, clock=lambda: now[0]) == 0
+    rounds = sorted({t for t, _, _ in calls})
+    # Rounds start once a game is within 2 hours and stop when the last one has tipped off.
+    assert rounds[0] == t0 and rounds[-1] == t0 + timedelta(hours=2, minutes=30)
+    assert len(rounds) == 6 and {n for _, n, _ in calls} == {"cmd_injuries", "cmd_predict", "cmd_picks"}
+    assert {h for _, _, h in calls} == {cli.PREGAME_HOURS}
+
+
+def test_pregame_stops_at_its_time_limit(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from nba_engine import cli
+    t0 = datetime(2026, 12, 15, 22, tzinfo=timezone.utc)
+    now = [t0]
+    monkeypatch.setattr(cli, "_need_db", lambda s, log: True)
+    monkeypatch.setattr(cli, "_next_tipoffs", lambda s, n, h: [n + timedelta(minutes=1)])   # always a game
+    for name in ("cmd_injuries", "cmd_predict", "cmd_odds", "cmd_picks"):
+        monkeypatch.setattr(cli, name, lambda *a: None)
+    sleeps = []
+    sleep = lambda sec: (sleeps.append(sec), now.__setitem__(0, now[0] + timedelta(seconds=sec)))
+    import logging
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 100, sleep=sleep, clock=lambda: now[0]) == 0
+    assert len(sleeps) == 3                                      # rounds at 0, 30, 60 and 90 minutes

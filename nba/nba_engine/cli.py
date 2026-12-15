@@ -19,6 +19,11 @@
                     PROPLINE_API_KEY), stored in nba.odds_snapshots
   picks             the day's candidate lines from the model that reads the
                     market, stored in nba.picks [--hours 36]
+  pregame           until the last game of the night tips off: every 30 minutes,
+                    the injury report, predictions, odds and picks again for
+                    the games starting within 2 hours, so the pick of record
+                    is made with confirmed lineups and the latest lines
+                    [--every 30] [--max-minutes 270]
   owls-import DIR   historical closing lines from an Owls Insight download
                     (a folder of Parquet files), stored in nba.odds_snapshots
   market-backtest   walk-forward backtest of the production models against
@@ -324,6 +329,48 @@ def cmd_odds(s: Settings, log, run_id: str, hours: int) -> int:
     return 0
 
 
+def _next_tipoffs(s: Settings, now: datetime, hours: int) -> list[datetime]:
+    from .db import connect
+    with connect(s.database_url) as conn:
+        return [r[0] for r in conn.execute(
+            "select tipoff_at from nba.games where tipoff_at > %s and tipoff_at <= %s order by tipoff_at",
+            (now, now + timedelta(hours=hours))).fetchall()]
+
+
+PREGAME_HOURS = 2
+
+
+def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sleep=None, clock=None) -> int:
+    """The injury report, predictions, odds and picks again every `every` minutes for the games
+    starting within PREGAME_HOURS, until no game is left to start tonight (or max_minutes pass:
+    GitHub stops a job after 6 hours). The pick of record is the last one before tip-off, so the
+    rounds closest to it, after lineups are confirmed, are the ones graded. A failing step is
+    logged and the next round tries again."""
+    import time
+    if not _need_db(s, log):
+        return 1
+    sleep = sleep or time.sleep
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    start, rounds = clock(), 0
+    while True:
+        now = clock()
+        if not _next_tipoffs(s, now, 12):
+            log.info("pregame: no game left to start in the next 12 hours after %d rounds", rounds)
+            return 0
+        if _next_tipoffs(s, now, PREGAME_HOURS):
+            rounds += 1
+            for name, step in (("injuries", cmd_injuries), ("predict", cmd_predict), ("odds", cmd_odds),
+                               ("picks", cmd_picks)):
+                try:
+                    step(s, log, run_id, PREGAME_HOURS)
+                except Exception:
+                    log.exception("pregame round %d: %s failed", rounds, name)
+        if (clock() - start).total_seconds() / 60 + every > max_minutes:
+            log.info("pregame: stopping after %d rounds (time limit)", rounds)
+            return 0
+        sleep(every * 60)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nba_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -352,6 +399,9 @@ def main(argv: list[str] | None = None) -> int:
     pk = sub.add_parser("picks")
     pk.add_argument("--hours", type=int, default=36, help="games starting within this many hours")
     pk.add_argument("--dry-run", action="store_true", help="print the check of the day's lines; store nothing")
+    pg = sub.add_parser("pregame")
+    pg.add_argument("--every", type=int, default=30, help="minutes between rounds")
+    pg.add_argument("--max-minutes", type=int, default=270, help="stop after this many minutes")
     ow = sub.add_parser("owls-import")
     ow.add_argument("dir", help="folder with the downloaded Parquet files")
     mb = sub.add_parser("market-backtest")
@@ -384,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_injuries(s, log, run_id, args.hours)
     if args.cmd == "picks":
         return cmd_picks(s, log, run_id, args.hours, args.dry_run)
+    if args.cmd == "pregame":
+        return cmd_pregame(s, log, run_id, args.every, args.max_minutes)
     if args.cmd == "owls-import":
         return cmd_owls_import(s, log, run_id, args.dir)
     if args.cmd == "market-backtest":
