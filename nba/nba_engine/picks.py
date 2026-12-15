@@ -211,13 +211,14 @@ def record(conn, days: int = 30) -> str:
                                                      order by p.created_at desc, p.id desc) rn
                       from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
            select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
+                  x.market, x.books,
                   case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
                   pg.did_not_play
            from x join nba.games g using (game_id)
            left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
            where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
            order by 1""", (days,)).fetchall()
-    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "v", "dnp"])
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "v", "dnp"])
     if r.empty:
         return "No graded picks yet."
     void = r["v"].isna() | r["dnp"].fillna(True)
@@ -233,6 +234,19 @@ def record(conn, days: int = 30) -> str:
     for lo, hi in ((0, .55), (.55, .6), (.6, .65), (.65, 1.01)):
         out.append(line(f"chance {lo:.0%}-{min(hi, 1):.0%}", r[(r.prob >= lo) & (r.prob < hi)]))
     out.append(line("top 5 per day", r.sort_values("prob", ascending=False).groupby("day").head(5)))
+    # Where the chance holds and where it doesn't: by market and side, by how low the line is,
+    # by how many books quote it.
+    for (m, sd), g in r.groupby(["market", "side"]):
+        out.append(line(f"{m} {sd}", g))
+    low = r["line"] <= 2.5
+    out.append(line("assists/rebounds line 2.5 or lower, under", r[low & (r.side == "under") & (r.market != "points")]))
+    out.append(line("assists/rebounds line 2.5 or lower, over", r[low & (r.side == "over") & (r.market != "points")]))
+    out.append(line("quoted by fewer than 6 books", r[r["books"] < 6]))
+    out.append(line("quoted by 6 or more books", r[r["books"] >= 6]))
+    strong = (r.prob >= .58) & (r["books"] >= 6)
+    out.append(line("chance 58%+ and 6+ books", r[strong]))
+    out.append(line("same, under", r[strong & (r.side == "under")]))
+    out.append(line("same, over", r[strong & (r.side == "over")]))
     for day, g in r.groupby("day"):
         out.append(line(str(day), g))
     return "\n".join(out)
