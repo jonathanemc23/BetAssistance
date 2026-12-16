@@ -44,6 +44,7 @@ on:
 
 permissions:
   contents: read
+  actions: write   # only for the pregame run to start the next one when it runs out of time
 
 concurrency:
   group: nba-data
@@ -52,7 +53,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 350
     defaults:
       run:
         working-directory: nba
@@ -87,10 +88,16 @@ jobs:
         if: (github.event_name == 'schedule' && github.event.schedule != '30 21 * * *' && github.event.schedule != '30 0 * * *') || inputs.mode == 'daily'
         run: python -m nba_engine picks
       - name: Pregame rounds until the last tip-off
+        id: pregame
         if: (github.event_name == 'schedule' && (github.event.schedule == '30 21 * * *' || github.event.schedule == '30 0 * * *')) || inputs.mode == 'pregame'
         env:
           PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
         run: python -m nba_engine pregame
+      - name: Another pregame run for the games still to start
+        if: steps.pregame.outputs.more == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/nba-data.yml/dispatches" -f ref="${{ github.ref_name }}" -f 'inputs[mode]=pregame'
       - name: Check of the day's lines (stores nothing)
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'picks-check'
         run: python -m nba_engine picks --dry-run --hours 48

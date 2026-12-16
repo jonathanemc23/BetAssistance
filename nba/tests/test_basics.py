@@ -75,42 +75,62 @@ def test_expected_tables_match_the_migration():
         assert f"create table nba.{t} (" in sql, t
 
 
-def test_pregame_reruns_the_near_games_every_half_hour_until_the_last_tipoff(monkeypatch):
-    from datetime import datetime, timedelta, timezone
+def _pregame(monkeypatch, t0, tips, fail_odds=False):
+    from datetime import timedelta
     from nba_engine import cli
-    t0 = datetime(2026, 12, 15, 22, tzinfo=timezone.utc)
-    tips = [t0 + timedelta(hours=2), t0 + timedelta(hours=3)]
-    now = [t0]
-    calls = []
+    now, calls, sleeps = [t0], [], []
     monkeypatch.setattr(cli, "_need_db", lambda s, log: True)
     monkeypatch.setattr(cli, "_next_tipoffs", lambda s, n, h: [t for t in tips if n < t <= n + timedelta(hours=h)])
     for name in ("cmd_injuries", "cmd_predict", "cmd_odds", "cmd_picks"):
         monkeypatch.setattr(cli, name, lambda s, log, run_id, hours, _n=name: calls.append((now[0], _n, hours)))
+    if fail_odds:
+        def boom(*a):
+            raise RuntimeError("odds down")
+        monkeypatch.setattr(cli, "cmd_odds", boom)
 
-    def boom(*a):
-        raise RuntimeError("odds down")
-    monkeypatch.setattr(cli, "cmd_odds", boom)                    # a failing step doesn't stop the rounds
-    sleep = lambda sec: now.__setitem__(0, now[0] + timedelta(seconds=sec))
+    def sleep(sec):
+        sleeps.append(sec)
+        now[0] += timedelta(seconds=sec)
+    return cli, now, calls, sleeps, sleep
+
+
+def test_pregame_reruns_the_near_games_every_half_hour_and_just_before_each_tipoff(monkeypatch):
     import logging
-    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 270, sleep=sleep, clock=lambda: now[0]) == 0
-    rounds = sorted({t for t, _, _ in calls})
-    # Rounds start once a game is within 2 hours and stop when the last one has tipped off.
-    assert rounds[0] == t0 and rounds[-1] == t0 + timedelta(hours=2, minutes=30)
-    assert len(rounds) == 6 and {n for _, n, _ in calls} == {"cmd_injuries", "cmd_predict", "cmd_picks"}
-    assert {h for _, _, h in calls} == {cli.PREGAME_HOURS}
-
-
-def test_pregame_stops_at_its_time_limit(monkeypatch):
     from datetime import datetime, timedelta, timezone
-    from nba_engine import cli
     t0 = datetime(2026, 12, 15, 22, tzinfo=timezone.utc)
-    now = [t0]
-    monkeypatch.setattr(cli, "_need_db", lambda s, log: True)
-    monkeypatch.setattr(cli, "_next_tipoffs", lambda s, n, h: [n + timedelta(minutes=1)])   # always a game
-    for name in ("cmd_injuries", "cmd_predict", "cmd_odds", "cmd_picks"):
-        monkeypatch.setattr(cli, name, lambda *a: None)
-    sleeps = []
-    sleep = lambda sec: (sleeps.append(sec), now.__setitem__(0, now[0] + timedelta(seconds=sec)))
+    tips = [t0 + timedelta(hours=2), t0 + timedelta(hours=3, minutes=15)]
+    cli, now, calls, _, sleep = _pregame(monkeypatch, t0, tips, fail_odds=True)
+    more = []
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 320, sleep=sleep, clock=lambda: now[0],
+                           more=lambda: more.append(1)) == 0
+    rounds = sorted({t for t, _, _ in calls})
+    m = lambda h, mi=0: t0 + timedelta(hours=h, minutes=mi)
+    # Every 30 minutes, plus 10 minutes before each tip-off; a failing step doesn't stop the rounds.
+    assert rounds == [m(0), m(0, 30), m(1), m(1, 30), m(1, 50), m(2, 20), m(2, 50), m(3, 5)]
+    assert {n for _, n, _ in calls} == {"cmd_injuries", "cmd_predict", "cmd_picks"}
+    assert {h for _, _, h in calls} == {cli.PREGAME_HOURS} and not more
+
+
+def test_pregame_waits_for_the_first_game_and_hands_over_at_its_time_limit(monkeypatch):
     import logging
-    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 100, sleep=sleep, clock=lambda: now[0]) == 0
-    assert len(sleeps) == 3                                      # rounds at 0, 30, 60 and 90 minutes
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 12, 15, 21, 30, tzinfo=timezone.utc)
+    tips = [t0 + timedelta(hours=3), t0 + timedelta(hours=7)]
+    cli, now, calls, sleeps, sleep = _pregame(monkeypatch, t0, tips)
+    more = []
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 320, sleep=sleep, clock=lambda: now[0],
+                           more=lambda: more.append(1)) == 0
+    assert sleeps[0] == 3600                                     # nothing to do until 2 hours before
+    assert min(t for t, _, _ in calls) == t0 + timedelta(hours=1)
+    assert max(t for t, _, _ in calls) - t0 <= timedelta(minutes=320) and more == [1]
+
+
+def test_pregame_started_far_from_any_game_stops_without_handing_over(monkeypatch):
+    import logging
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 12, 15, 14, tzinfo=timezone.utc)
+    cli, now, calls, sleeps, sleep = _pregame(monkeypatch, t0, [t0 + timedelta(hours=10)])
+    more = []
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 320, sleep=sleep, clock=lambda: now[0],
+                           more=lambda: more.append(1)) == 0
+    assert not calls and not sleeps and not more
