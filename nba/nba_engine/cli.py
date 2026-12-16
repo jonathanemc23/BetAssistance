@@ -23,7 +23,7 @@
                     the injury report, predictions, odds and picks again for
                     the games starting within 2 hours, so the pick of record
                     is made with confirmed lineups and the latest lines
-                    [--every 30] [--max-minutes 270]
+                    [--every 30] [--max-minutes 320]
   owls-import DIR   historical closing lines from an Owls Insight download
                     (a folder of Parquet files), stored in nba.odds_snapshots
   market-backtest   walk-forward backtest of the production models against
@@ -340,12 +340,20 @@ def _next_tipoffs(s: Settings, now: datetime, hours: int) -> list[datetime]:
 PREGAME_HOURS = 2
 
 
-def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sleep=None, clock=None) -> int:
-    """The injury report, predictions, odds and picks again every `every` minutes for the games
-    starting within PREGAME_HOURS, until no game is left to start tonight (or max_minutes pass:
-    GitHub stops a job after 6 hours). The pick of record is the last one before tip-off, so the
-    rounds closest to it, after lineups are confirmed, are the ones graded. A failing step is
-    logged and the next round tries again."""
+LAST_CALL_MINUTES = 10
+
+
+def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sleep=None, clock=None,
+                more=None) -> int:
+    """The injury report, predictions, odds and picks again for the games starting within
+    PREGAME_HOURS: every `every` minutes, plus a last call LAST_CALL_MINUTES before each tip-off,
+    until no game is left to start tonight. The pick of record is the last one before tip-off, so
+    these rounds, after lineups are confirmed, are the ones graded. A failing step is logged and
+    the next round tries again.
+
+    GitHub stops a job after 6 hours: past max_minutes the run stops and, if games are left,
+    calls `more()` (the workflow starts another pregame run, which picks up where this one
+    stopped)."""
     import time
     if not _need_db(s, log):
         return 1
@@ -365,10 +373,34 @@ def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sle
                     step(s, log, run_id, PREGAME_HOURS)
                 except Exception:
                     log.exception("pregame round %d: %s failed", rounds, name)
-        if (clock() - start).total_seconds() / 60 + every > max_minutes:
-            log.info("pregame: stopping after %d rounds (time limit)", rounds)
+        now = clock()
+        tips = _next_tipoffs(s, now, 12)
+        if not tips:
+            log.info("pregame: no game left to start in the next 12 hours after %d rounds", rounds)
             return 0
-        sleep(every * 60)
+        gap = timedelta(minutes=1)
+        # The next round: in `every` minutes, or sooner for a game's last call; while no game is
+        # within PREGAME_HOURS, not before the first one is.
+        wake = min([now + timedelta(minutes=every)]
+                   + [t - timedelta(minutes=LAST_CALL_MINUTES) for t in tips
+                      if t - timedelta(minutes=LAST_CALL_MINUTES) > now + gap])
+        wake = max(wake, min(tips) - timedelta(hours=PREGAME_HOURS))
+        if wake - start > timedelta(minutes=max_minutes):
+            log.info("pregame: stopping after %d rounds (time limit), %d games still to start", rounds, len(tips))
+            if more and rounds:          # only to go on with a night already under way
+                more()
+            return 0
+        sleep(max((wake - now).total_seconds(), 0))
+
+
+def _start_another_pregame(log) -> None:
+    """Tell the workflow to start another pregame run (GITHUB_OUTPUT more=true)."""
+    import os
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write("more=true\n")
+    log.info("pregame: another run asked for")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -401,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     pk.add_argument("--dry-run", action="store_true", help="print the check of the day's lines; store nothing")
     pg = sub.add_parser("pregame")
     pg.add_argument("--every", type=int, default=30, help="minutes between rounds")
-    pg.add_argument("--max-minutes", type=int, default=270, help="stop after this many minutes")
+    pg.add_argument("--max-minutes", type=int, default=320, help="stop after this many minutes")
     ow = sub.add_parser("owls-import")
     ow.add_argument("dir", help="folder with the downloaded Parquet files")
     mb = sub.add_parser("market-backtest")
@@ -435,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "picks":
         return cmd_picks(s, log, run_id, args.hours, args.dry_run)
     if args.cmd == "pregame":
-        return cmd_pregame(s, log, run_id, args.every, args.max_minutes)
+        return cmd_pregame(s, log, run_id, args.every, args.max_minutes, more=lambda: _start_another_pregame(log))
     if args.cmd == "owls-import":
         return cmd_owls_import(s, log, run_id, args.dir)
     if args.cmd == "market-backtest":
