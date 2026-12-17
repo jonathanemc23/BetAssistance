@@ -46,8 +46,10 @@ permissions:
   contents: read
   actions: write   # only for the pregame run to start the next one when it runs out of time
 
+# One writing run at a time; the read-only check of the day's lines doesn't wait for them (a
+# pregame run lasts until the last tip-off).
 concurrency:
-  group: nba-data
+  group: ${{ inputs.mode == 'picks-check' && format('nba-data-check-{0}', github.run_id) || 'nba-data' }}
   cancel-in-progress: false
 
 jobs:

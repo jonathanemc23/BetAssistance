@@ -321,6 +321,8 @@ def run(conn, now: datetime, run_id: str, hours: int = HOURS, dry: bool = False,
     ver, st = s
     c = candidates(conn, now, hours)
     if c.empty:
+        if dry:                           # the graded record still shows before the day's lines are in
+            print(record(conn) + "\n")
         return {"picks": 0, "lines": 0}
     # Only the sportsbooks the stacker learned from: PropLine also lists exchanges, prediction
     # markets and pick'em sites, whose prices aren't a book's and whose count would put the
