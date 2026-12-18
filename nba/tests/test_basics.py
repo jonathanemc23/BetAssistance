@@ -125,12 +125,23 @@ def test_pregame_waits_for_the_first_game_and_hands_over_at_its_time_limit(monke
     assert max(t for t, _, _ in calls) - t0 <= timedelta(minutes=320) and more == [1]
 
 
-def test_pregame_started_far_from_any_game_stops_without_handing_over(monkeypatch):
+def test_pregame_started_after_the_night_stops_without_handing_over(monkeypatch):
     import logging
     from datetime import datetime, timedelta, timezone
-    t0 = datetime(2026, 12, 15, 14, tzinfo=timezone.utc)
-    cli, now, calls, sleeps, sleep = _pregame(monkeypatch, t0, [t0 + timedelta(hours=10)])
+    t0 = datetime(2026, 12, 18, 5, 45, tzinfo=timezone.utc)          # GitHub started it hours late
+    cli, now, calls, sleeps, sleep = _pregame(monkeypatch, t0, [datetime(2026, 12, 19, 0, tzinfo=timezone.utc)])
     more = []
     assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 320, sleep=sleep, clock=lambda: now[0],
                            more=lambda: more.append(1)) == 0
     assert not calls and not sleeps and not more
+
+
+def test_pregame_started_in_the_morning_waits_and_hands_over_until_tonight(monkeypatch):
+    import logging
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 12, 18, 14, tzinfo=timezone.utc)
+    cli, now, calls, sleeps, sleep = _pregame(monkeypatch, t0, [datetime(2026, 12, 19, 0, tzinfo=timezone.utc)])
+    more = []
+    assert cli.cmd_pregame(None, logging.getLogger("t"), "r", 30, 320, sleep=sleep, clock=lambda: now[0],
+                           more=lambda: more.append(1)) == 0
+    assert not calls and not sleeps and more == [1]                  # 8 hours to wait: the next run waits on

@@ -341,29 +341,44 @@ PREGAME_HOURS = 2
 
 
 LAST_CALL_MINUTES = 10
+# A night's games: those tipping off before the first 12:00 UTC (7-8 AM US Eastern) at least
+# NIGHT_LEAD_HOURS after the run starts. A run that GitHub starts hours late, after the night's
+# last game, finds none and ends; one started in the morning waits for tonight's.
+NIGHT_LEAD_HOURS = 4
+
+
+def _night_end(start: datetime) -> datetime:
+    t = start + timedelta(hours=NIGHT_LEAD_HOURS)
+    noon = t.replace(hour=12, minute=0, second=0, microsecond=0)
+    return noon if noon > t else noon + timedelta(days=1)
 
 
 def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sleep=None, clock=None,
                 more=None) -> int:
     """The injury report, predictions, odds and picks again for the games starting within
     PREGAME_HOURS: every `every` minutes, plus a last call LAST_CALL_MINUTES before each tip-off,
-    until no game is left to start tonight. The pick of record is the last one before tip-off, so
-    these rounds, after lineups are confirmed, are the ones graded. A failing step is logged and
-    the next round tries again.
+    until the night's last game has started. The pick of record is the last one before tip-off,
+    so these rounds, after lineups are confirmed, are the ones graded. A failing step is logged
+    and the next round tries again. Before the first game is near, the run sleeps.
 
-    GitHub stops a job after 6 hours: past max_minutes the run stops and, if games are left,
-    calls `more()` (the workflow starts another pregame run, which picks up where this one
-    stopped)."""
+    GitHub stops a job after 6 hours: past max_minutes the run stops and, if the night still has
+    games to start, calls `more()` (the workflow starts another pregame run, which picks up where
+    this one stopped)."""
     import time
     if not _need_db(s, log):
         return 1
     sleep = sleep or time.sleep
     clock = clock or (lambda: datetime.now(timezone.utc))
     start, rounds = clock(), 0
+    end = _night_end(start)
+
+    def tonight(now):
+        return [t for t in _next_tipoffs(s, now, max((end - now).total_seconds() / 3600, 0)) if t < end]
+
     while True:
         now = clock()
-        if not _next_tipoffs(s, now, 12):
-            log.info("pregame: no game left to start in the next 12 hours after %d rounds", rounds)
+        if not tonight(now):
+            log.info("pregame: no game left to start tonight (before %s) after %d rounds", end, rounds)
             return 0
         if _next_tipoffs(s, now, PREGAME_HOURS):
             rounds += 1
@@ -374,9 +389,9 @@ def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sle
                 except Exception:
                     log.exception("pregame round %d: %s failed", rounds, name)
         now = clock()
-        tips = _next_tipoffs(s, now, 12)
+        tips = tonight(now)
         if not tips:
-            log.info("pregame: no game left to start in the next 12 hours after %d rounds", rounds)
+            log.info("pregame: no game left to start tonight (before %s) after %d rounds", end, rounds)
             return 0
         gap = timedelta(minutes=1)
         # The next round: in `every` minutes, or sooner for a game's last call; while no game is
@@ -387,7 +402,7 @@ def cmd_pregame(s: Settings, log, run_id: str, every: int, max_minutes: int, sle
         wake = max(wake, min(tips) - timedelta(hours=PREGAME_HOURS))
         if wake - start > timedelta(minutes=max_minutes):
             log.info("pregame: stopping after %d rounds (time limit), %d games still to start", rounds, len(tips))
-            if more and rounds:          # only to go on with a night already under way
+            if more:
                 more()
             return 0
         sleep(max((wake - now).total_seconds(), 0))
