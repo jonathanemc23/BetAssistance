@@ -263,6 +263,8 @@ def record(conn, days: int = 30) -> str:
     edge = (r["prob"] - r["market_prob"]) * 100
     out.append(line("model 1+ points over the books, 6+ books", r[(edge >= 1) & (r["books"] >= 6)]))
     out.append(line("model 3+ points over the books, 6+ books", r[(edge >= 3) & (r["books"] >= 6)]))
+    out.append(line("EV above 5% at the best price, 6+ books (the backtest's rule)", r[(r["ev"] > .05) & (r["books"] >= 6)]))
+    out.append(line("model 1+ points over, rebounds", r[(edge >= 1) & (r["books"] >= 6) & (r["market"] == "rebounds")]))
     for day, g in r.groupby("day"):
         out.append(line(str(day), g))
     out += ["", clv(conn, days), "", timing(conn, days)]
