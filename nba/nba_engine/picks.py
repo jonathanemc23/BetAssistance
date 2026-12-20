@@ -215,14 +215,15 @@ def record(conn, days: int = 30) -> str:
                                                      order by p.created_at desc, p.id desc) rn
                       from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
            select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
-                  x.market, x.books,
+                  x.market, x.books, x.market_prob,
                   case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
                   pg.did_not_play
            from x join nba.games g using (game_id)
            left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
            where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
            order by 1""", (days,)).fetchall()
-    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "v", "dnp"])
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "market_prob",
+                                    "v", "dnp"])
     if r.empty:
         return "No graded picks yet."
     void = r["v"].isna() | r["dnp"].fillna(True)
@@ -257,6 +258,11 @@ def record(conn, days: int = 30) -> str:
     out.append(line("chance 58%+ and 6+ books", r[strong]))
     out.append(line("same, under", r[strong & (r.side == "under")]))
     out.append(line("same, over", r[strong & (r.side == "over")]))
+    # Where the model stands over the books (its chance minus theirs for the side taken): the
+    # rule under trial (Dec 20: the books moved toward the model where it stood 1+ points over).
+    edge = (r["prob"] - r["market_prob"]) * 100
+    out.append(line("model 1+ points over the books, 6+ books", r[(edge >= 1) & (r["books"] >= 6)]))
+    out.append(line("model 3+ points over the books, 6+ books", r[(edge >= 3) & (r["books"] >= 6)]))
     for day, g in r.groupby("day"):
         out.append(line(str(day), g))
     out += ["", clv(conn, days), "", timing(conn, days)]

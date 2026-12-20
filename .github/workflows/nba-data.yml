@@ -46,10 +46,11 @@ permissions:
   contents: read
   actions: write   # only for the pregame run to start the next one when it runs out of time
 
-# One writing run at a time; the read-only check of the day's lines doesn't wait for them (a
-# pregame run lasts until the last tip-off).
+# One writing run at a time; the read-only check of the day's lines and the market backtest
+# (which only writes its metrics and a new stacker) don't wait for them: a pregame run lasts
+# until the last tip-off, and a run left pending is cancelled by the next one queued.
 concurrency:
-  group: ${{ inputs.mode == 'picks-check' && format('nba-data-check-{0}', github.run_id) || 'nba-data' }}
+  group: ${{ (inputs.mode == 'picks-check' || inputs.mode == 'market-backtest') && format('nba-data-{0}-{1}', inputs.mode, github.run_id) || 'nba-data' }}
   cancel-in-progress: false
 
 jobs:
