@@ -215,14 +215,15 @@ def record(conn, days: int = 30) -> str:
                                                      order by p.created_at desc, p.id desc) rn
                       from nba.picks p join nba.games g using (game_id) where p.created_at < g.tipoff_at)
            select (g.tipoff_at at time zone 'America/New_York')::date d, x.prob, x.odds, x.ev, x.side, x.line,
-                  x.market, x.books,
+                  x.market, x.books, x.market_prob,
                   case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end v,
                   pg.did_not_play
            from x join nba.games g using (game_id)
            left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
            where x.rn = 1 and g.status = 'final' and g.tipoff_at > now() - make_interval(days => %s)
            order by 1""", (days,)).fetchall()
-    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "v", "dnp"])
+    r = pd.DataFrame(rows, columns=["day", "prob", "odds", "ev", "side", "line", "market", "books", "market_prob",
+                                    "v", "dnp"])
     if r.empty:
         return "No graded picks yet."
     void = r["v"].isna() | r["dnp"].fillna(True)
@@ -257,9 +258,16 @@ def record(conn, days: int = 30) -> str:
     out.append(line("chance 58%+ and 6+ books", r[strong]))
     out.append(line("same, under", r[strong & (r.side == "under")]))
     out.append(line("same, over", r[strong & (r.side == "over")]))
+    # Where the model stands over the books (its chance minus theirs for the side taken): the
+    # rule under trial (Dec 20: the books moved toward the model where it stood 1+ points over).
+    edge = (r["prob"] - r["market_prob"]) * 100
+    out.append(line("model 1+ points over the books, 6+ books", r[(edge >= 1) & (r["books"] >= 6)]))
+    out.append(line("model 3+ points over the books, 6+ books", r[(edge >= 3) & (r["books"] >= 6)]))
+    out.append(line("EV above 5% at the best price, 6+ books (the backtest's rule)", r[(r["ev"] > .05) & (r["books"] >= 6)]))
+    out.append(line("model 1+ points over, rebounds", r[(edge >= 1) & (r["books"] >= 6) & (r["market"] == "rebounds")]))
     for day, g in r.groupby("day"):
         out.append(line(str(day), g))
-    out += ["", clv(conn, days)]
+    out += ["", clv(conn, days), "", timing(conn, days)]
     return "\n".join(out)
 
 
@@ -309,6 +317,86 @@ def clv(conn, days: int = 30) -> str:
         t = v.mean() / (v.std(ddof=1) / np.sqrt(len(v)))
         out.append(f"  {name}: {len(v)} props with a later line, mean {v.mean():+.2f} points (t {t:+.1f}), "
                    f"moved our way {(v > 0).mean():.0%}, against {(v < 0).mean():.0%}")
+    return "\n".join(out)
+
+
+def timing(conn, days: int = 30) -> str:
+    """Does the model get ahead of the books close to tip-off? For every stored pick (each run
+    writes one per prop), by how long before tip-off it was made and by how far the model's chance
+    stood from the books' then:
+    - clv: the books' no-vig chance of the side at the close (same line, last lines before
+      tip-off, sportsbooks only) minus at the pick; positive = the books moved our way after it;
+    - beat: the result (1 won, 0 lost) minus the books' chance at the pick; positive = the side
+      won more often than the books said.
+    Also the picks where the model's own chance moved 3+ points since the previous pick of the
+    same prop and line (news reached the model: a report, a lineup), split by whether the books
+    had moved as much by then. One row per prop and bucket (the latest), so a prop counts once."""
+    rows = conn.execute(
+        """with x as (select p.id, p.game_id, p.player_id, p.market, p.side, p.line, p.prob, p.model_prob,
+                             p.market_prob, p.created_at, g.tipoff_at,
+                             lag(p.model_prob) over w prev_model, lag(p.market_prob) over w prev_market,
+                             lag(p.side) over w prev_side, lag(p.line) over w prev_line
+                      from nba.picks p join nba.games g using (game_id)
+                      where p.created_at < g.tipoff_at and g.status = 'final'
+                        and g.tipoff_at > now() - make_interval(days => %s)
+                      window w as (partition by p.game_id, p.player_id, p.market order by p.created_at, p.id)),
+                c as (select distinct on (o.game_id, o.player_id, o.market, o.bookmaker, o.line)
+                             o.game_id, o.player_id, o.market, o.bookmaker, o.line, o.over_price, o.under_price,
+                             o.fetched_at
+                      from nba.odds_snapshots o join nba.games g using (game_id)
+                      where o.fetched_at <= g.tipoff_at and o.over_price > 1 and o.under_price > 1
+                        and g.tipoff_at > now() - make_interval(days => %s)
+                      order by o.game_id, o.player_id, o.market, o.bookmaker, o.line, o.fetched_at desc)
+           select x.id, x.game_id, x.player_id, x.market, x.side, x.line, x.prob, x.model_prob, x.market_prob,
+                  extract(epoch from x.tipoff_at - x.created_at) / 3600, x.created_at,
+                  x.prev_model, x.prev_market, x.prev_side, x.prev_line,
+                  case x.market when 'points' then pg.points when 'rebounds' then pg.rebounds else pg.assists end,
+                  pg.did_not_play, c.bookmaker, c.over_price, c.under_price, c.fetched_at
+           from x left join nba.player_games pg on pg.game_id = x.game_id and pg.player_id = x.player_id
+           left join c on c.game_id = x.game_id and c.player_id = x.player_id and c.market = x.market
+                      and c.line = x.line""", (days, days)).fetchall()
+    cols = ["id", "game_id", "player_id", "market", "side", "line", "prob", "model_prob", "market_prob", "hours",
+            "at", "prev_model", "prev_market", "prev_side", "prev_line", "v", "dnp", "book", "o", "u", "fetched"]
+    c = pd.DataFrame(rows, columns=cols)
+    if c.empty:
+        return "Timing: no picks of final games yet."
+    later = c["book"].notna() & ~c["book"].isin(NOT_SPORTSBOOKS) & (c["fetched"] > c["at"])
+    over = (1 / c["o"]) / (1 / c["o"] + 1 / c["u"])
+    c["close"] = np.where(later, np.where(c["side"] == "over", over, 1 - over), np.nan)
+    keys = [k for k in cols if k not in ("book", "o", "u", "fetched")]
+    p = c.groupby("id", as_index=False).agg({**{k: "first" for k in keys if k != "id"}, "close": "mean"})
+    void = p["v"].isna() | p["dnp"].fillna(True).astype(bool) | (p["v"] == p["line"])
+    won = (p["v"] > p["line"]) == (p["side"] == "over")
+    p["beat"] = np.where(void, np.nan, won.astype(float) - p["market_prob"])
+    p["clv"] = (p["close"] - p["market_prob"]) * 100
+    p["gap"] = (p["prob"] - p["market_prob"]) * 100
+    p["bucket"] = pd.cut(p["hours"], [0, .5, 2, 6, 1e9], labels=["under 30 min", "30 min-2 h", "2-6 h", "6 h+"])
+
+    def stat(v):
+        v = v.dropna()
+        if len(v) < 2 or v.std(ddof=1) == 0:
+            return f"{len(v)}, too few"
+        return f"{len(v)}, mean {v.mean():+.2f} (t {v.mean() / (v.std(ddof=1) / np.sqrt(len(v))):+.1f})"
+
+    def line(name, g):
+        g = g.sort_values("at").groupby(["game_id", "player_id", "market"]).tail(1)
+        return (f"  {name}: clv points {stat(g['clv'])}; beat the books' chance, points "
+                f"{stat(g['beat'] * 100)}")
+
+    out = ["Timing (does the model get ahead of the books close to tip-off?):"]
+    for b, g in p.groupby("bucket", observed=True):
+        out.append(line(f"picked {b} before tip-off", g))
+        for lo, hi, name in ((-100, 1, "model within 1 point of the books"), (1, 3, "model 1-3 points over"),
+                             (3, 100, "model 3+ points over")):
+            out.append("  " + line(name, g[(g["gap"] >= lo) & (g["gap"] < hi)]))
+    same = (p["prev_side"] == p["side"]) & (p["prev_line"] == p["line"])
+    dm = (p["model_prob"] - p["prev_model"]) * 100            # both for the side taken
+    dk = (p["market_prob"] - p["prev_market"]) * 100
+    news = same & (np.abs(dm) >= 3)
+    ahead = news & ((np.sign(dm) != np.sign(dk)) | (np.abs(dk) < np.abs(dm) / 2))
+    out.append(line("model moved 3+ points since its previous pick (news)", p[news]))
+    out.append(line("  ...and the books had moved less than half as much", p[ahead]))
+    out.append(line("  ...and the books had already moved with it", p[news & ~ahead]))
     return "\n".join(out)
 
 

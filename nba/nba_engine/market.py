@@ -90,6 +90,9 @@ def score(test: pd.DataFrame, f, market: str, lines: pd.DataFrame) -> pd.DataFra
         result=np.where(y > line, 1, np.where(y < line, -1, 0)),
         mean=dists.pmf_mean(f.pmf[market][i]), l10=t[f"{market}_l10"].to_numpy()[i],
         ev_over=po * (o - 1) - pu, ev_under=pu * (u - 1) - po)
+    for c in sorted({c for cs in CONTEXT.values() for c in cs}):
+        if c in t:
+            out[c] = t[c].to_numpy(float)[i]
     return out
 
 
@@ -150,15 +153,46 @@ def stack_features(r: pd.DataFrame) -> pd.DataFrame:
 
 BOOK_GAPS = ("book_line_gap", "book_chance_gap", "books")
 
+# The agents: one model per market that reads the market, its own model and, beside them, what
+# the books may price late or loosely for that stat: the rival's allowance, the game's pace, the
+# teammates and rivals out tonight. Each fits its own weights (a rebound is not an assist).
+CONTEXT = {
+    "points": ("opp_def_rel", "game_pace_rel", "team_out_pts", "opp_out_min"),
+    "rebounds": ("opp_reb_allowed_rel", "game_pace_rel", "team_out_reb", "opp_out_reb"),
+    "assists": ("opp_ast_allowed_rel", "game_pace_rel", "team_out_ast", "opp_out_ast"),
+}
 
-def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: tuple = ()) -> pd.DataFrame:
+
+def agent_features(r: pd.DataFrame, market: str, context: bool = True) -> pd.DataFrame:
+    """The stacker's features for one market's lines, with that market's context: each context
+    value against the line's own scale (a 2-rebound gap matters more on a 3.5 line), missing
+    values at the market's typical (relative stats 1, absences 0)."""
+    f = stack_features(r).drop(columns=[f"is_{m}" for m in MARKETS])
+    if context:
+        scale = 1 / np.sqrt(np.maximum(r["line"].to_numpy(float), 1.0))
+        for c in CONTEXT[market]:
+            v = r[c] if c in r else pd.Series(np.nan, index=r.index)
+            v = v.fillna(1.0 if c.endswith("_rel") else 0.0)
+            f[c] = (np.log(np.maximum(v, 1e-3)) if c.endswith("_rel") else v * scale)
+    return f
+
+
+def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: tuple = (),
+            agents: bool = False, context: bool = True) -> pd.DataFrame:
     """The same lines with the chances of a model that also reads the market.
 
     Walk-forward again: the lines of each window are predicted by a logistic regression
     trained only on the lines of earlier windows (outcomes known by then). Windows before
     min_lines lines exist are left out. Returns the rows scored, with p_over, p_under,
-    model_over and EV replaced by the stacked model's."""
+    model_over and EV replaced by the stacked model's.
+
+    agents: one model per market (agent_features, with that market's context unless
+    context=False), each trained only on its market's earlier lines."""
     from sklearn.linear_model import LogisticRegression
+    if agents:
+        parts = [_agent(g, m, min_lines // 3, context) for m, g in r.groupby("market")]
+        parts = [x for x in parts if len(x)]
+        return pd.concat(parts) if parts else r.iloc[0:0]
     feats = stack_features(r).drop(columns=list(drop))
     out = []
     for w in sorted(r["window"].unique()):
@@ -176,6 +210,27 @@ def stacked(r: pd.DataFrame, min_lines: int = STACK_MIN_LINES, log=None, drop: t
         out.append(g)
         if log:
             log.info("stacked window %s: trained on %d lines, %d predicted", pd.Timestamp(w).date(), past.sum(), len(g))
+    return pd.concat(out) if out else r.iloc[0:0]
+
+
+def _agent(r: pd.DataFrame, market: str, min_lines: int, context: bool) -> pd.DataFrame:
+    """stacked() for one market's lines with its agent's features."""
+    from sklearn.linear_model import LogisticRegression
+    feats = agent_features(r, market, context)
+    out = []
+    for w in sorted(r["window"].unique()):
+        past = (r["window"] < w) & (r["result"] != 0)
+        if past.sum() < min_lines:
+            continue
+        lr = LogisticRegression(C=1.0, max_iter=2000).fit(feats[past], (r.loc[past, "result"] == 1).astype(int))
+        cur = r["window"] == w
+        q = lr.predict_proba(feats[cur])[:, 1]
+        g = r[cur].copy()
+        live = 1 - g["p_push"].to_numpy()
+        g["p_over"], g["p_under"], g["model_over"] = q * live, (1 - q) * live, q
+        g["ev_over"] = g["p_over"] * (g["over_odds"] - 1) - g["p_under"]
+        g["ev_under"] = g["p_under"] * (g["under_odds"] - 1) - g["p_over"]
+        out.append(g)
     return pd.concat(out) if out else r.iloc[0:0]
 
 
@@ -224,7 +279,8 @@ def diagnose(r: pd.DataFrame, log=None) -> str:
 
     def row(name, st):
         for sl, g in [("all", st), ("2026-27 (lines 2 min before tip)", st[st["season"] == 2027]),
-                      ("archive (before 2026-27)", st[st["season"] < 2027])]:
+                      ("archive (before 2026-27)", st[st["season"] < 2027])] \
+                + [(f"market={m}", gg) for m, gg in st.groupby("market")]:
             if g.empty:
                 continue
             a, x = accuracy(g)["diff"], roi(bets(g, 0.05))
@@ -235,6 +291,8 @@ def diagnose(r: pd.DataFrame, log=None) -> str:
     row("all features", stacked(r))
     row("no book-vs-book features", stacked(r, drop=BOOK_GAPS))
     row("market + book-vs-book, no model", stacked(r, drop=tuple(c for c in model_only if c != "market_lo")))
+    row("agents: one model per market", stacked(r, agents=True, context=False))
+    row("agents + rival and absence context", stacked(r, agents=True))
     # No model: the line that stands out from the other books'.
     key = ["game_id", "player_id", "market"]
     c = r.groupby(key)["line"].agg(["median", "size"])

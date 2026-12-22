@@ -88,6 +88,31 @@ def test_the_model_that_reads_the_market_learns_only_from_earlier_windows():
     assert np.allclose(st["p_over"] + st["p_under"], 1)
 
 
+def test_an_agent_per_market_learns_the_context_the_market_misses():
+    rng = np.random.default_rng(6)
+    n = 12000
+    w = np.repeat(pd.to_datetime(["2025-01-01", "2025-02-01", "2025-03-01", "2025-04-01"]), n // 4)
+    market = np.tile(["rebounds", "assists"], n // 2)
+    allowed = rng.uniform(0.85, 1.15, n)                       # the rival's rebounds allowed, relative
+    mkt = rng.uniform(0.35, 0.65, n)
+    # The truth: the market plus the rival's allowance, for rebounds only.
+    lo = np.log(mkt / (1 - mkt)) + np.where(market == "rebounds", 6 * np.log(allowed), 0.0)
+    truth = 1 / (1 + np.exp(-lo))
+    r = pd.DataFrame({"game_id": [f"g{i // 6}" for i in range(n)], "player_id": [f"p{i // 3}" for i in range(n)],
+                      "market": market, "book": np.tile(["a", "b", "c"], n // 3), "window": w, "date": w.date,
+                      "line": 4.5, "mean": 4.5, "l10": 4.5, "market_over": mkt, "model_over": mkt, "p_push": 0.0,
+                      "over_odds": 1.9, "under_odds": 1.9, "opp_reb_allowed_rel": allowed,
+                      "opp_ast_allowed_rel": 1.0})
+    r["result"] = np.where(rng.random(n) < truth, 1, -1)
+    plain = M.stacked(r, min_lines=3000)
+    agents = M.stacked(r, min_lines=3000, agents=True)
+    reb = lambda st: M.accuracy(st[st["market"] == "rebounds"])["diff"][0]
+    assert reb(agents) < reb(plain) - 0.002                    # the rebounds agent reads the rival; the shared model can't
+    assert set(agents["market"]) == {"rebounds", "assists"}
+    assert np.allclose(agents["p_over"] + agents["p_under"], 1)
+    assert list(M.agent_features(r, "assists").columns)[-4:] == list(M.CONTEXT["assists"])
+
+
 def test_a_line_far_from_every_other_book_is_left_out_as_a_data_error():
     l = pd.DataFrame({"game_id": "g", "player_id": "p", "market": "points", "book": list("abcde"),
                       "line": [10.5, 10.5, 11.5, 20.5, 10.5]})
